@@ -183,6 +183,7 @@ SDL_Gamepad *ActiveGamepad = NULL;
 bool EventWatchInstalled = false;
 bool InputAcquiredState = false;
 bool CapturedState = false;
+bool InputFocusState = false;
 
 constexpr char BUTTON_BIT_DOUBLE = 8;
 constexpr float BUTTON_DOUBLE_THRESHHOLD = 0.25f;
@@ -272,6 +273,20 @@ SDL_Window *Get_Input_Window()
 		window = SDL_GetMouseFocus();
 	}
 	return window;
+}
+
+SDL_Window *Get_Capture_Window(SDL_Window *preferred_window = NULL)
+{
+	if (preferred_window != NULL) {
+		return preferred_window;
+	}
+
+	SDL_Window *window = Get_Input_Window();
+	if (window != NULL) {
+		return window;
+	}
+
+	return reinterpret_cast<SDL_Window *>(MainWindow);
 }
 
 void Convert_Window_Coordinates_To_Render(float x, float y, float &render_x, float &render_y)
@@ -366,7 +381,7 @@ void Set_Relative_Mouse_Mode(SDL_Window *window, bool enabled)
 
 void Update_Capture_Mode(void)
 {
-	SDL_Window *window = Get_Input_Window();
+	SDL_Window *window = Get_Capture_Window();
 	const bool shooter_mode = Input::Is_Shooter_Mode_Enabled();
 	if (CapturedState == shooter_mode) {
 		Set_Relative_Mouse_Mode(window, shooter_mode);
@@ -390,12 +405,14 @@ bool SDLCALL DirectInput_Event_Watch(void *, SDL_Event *event)
 		case SDL_EVENT_WILL_ENTER_FOREGROUND:
 		case SDL_EVENT_DID_ENTER_FOREGROUND:
 		case SDL_EVENT_WINDOW_FOCUS_GAINED:
+			DirectInput::Handle_Focus_Change(true);
 			GameInFocus = true;
 			break;
 
 		case SDL_EVENT_WILL_ENTER_BACKGROUND:
 		case SDL_EVENT_DID_ENTER_BACKGROUND:
 		case SDL_EVENT_WINDOW_FOCUS_LOST:
+			DirectInput::Handle_Focus_Change(false);
 			break;
 
 		case SDL_EVENT_KEY_DOWN:
@@ -521,6 +538,7 @@ void DirectInput::Init( void )
 	}
 
 	GameInFocus = (MainWindow != NULL);
+	InputFocusState = GameInFocus;
 	Acquire();
 }
 
@@ -586,9 +604,27 @@ void DirectInput::Unacquire(void)
 	Captured = false;
 	InputAcquiredState = false;
 	CapturedState = false;
-	Set_Relative_Mouse_Mode(Get_Input_Window(), false);
+	InputFocusState = false;
+	Set_Relative_Mouse_Mode(Get_Capture_Window(), false);
 
 	Flush();
+}
+
+void DirectInput::Handle_Focus_Change(bool focused)
+{
+	InputFocusState = focused;
+	if (!focused) {
+		InputAcquiredState = false;
+		CapturedState = false;
+		Set_Relative_Mouse_Mode(Get_Capture_Window(), false);
+		Flush_Locked();
+		return;
+	}
+
+	if (Captured) {
+		InputAcquiredState = true;
+		CapturedState = false;
+	}
 }
 
 void DirectInput::ReadKeyboard( void )
@@ -667,7 +703,11 @@ void DirectInput::Read( void )
 {
 	SDL_PumpEvents();
 
-	if (!Captured && GameInFocus) {
+	if (!InputFocusState) {
+		return;
+	}
+
+	if (!Captured && InputFocusState) {
 		Acquire();
 	}
 

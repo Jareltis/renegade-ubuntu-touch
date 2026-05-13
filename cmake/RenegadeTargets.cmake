@@ -176,7 +176,7 @@ function(renegade_configure_emscripten_target target_name)
         RELATIVE "${RENEGADE_EMSCRIPTEN_DATA_ROOT}"
         "${RENEGADE_EMSCRIPTEN_DATA_ROOT}/Data/*"
     )
-    list(FILTER _renegade_emscripten_data_entries EXCLUDE REGEX "^Data/(save|config)(/|$)")
+    list(FILTER _renegade_emscripten_data_entries EXCLUDE REGEX "^Data/save(/|$)")
     set(_renegade_emscripten_streamable_files ${_renegade_emscripten_data_entries})
 
     set(_renegade_emscripten_data_stage_root "${PROJECT_BINARY_DIR}/renegade-emscripten-stage")
@@ -191,7 +191,7 @@ function(renegade_configure_emscripten_target target_name)
     )
     foreach(_renegade_emscripten_data_child IN LISTS _renegade_emscripten_data_children)
         string(TOLOWER "${_renegade_emscripten_data_child}" _renegade_emscripten_data_child_lower)
-        if(_renegade_emscripten_data_child_lower STREQUAL "save" OR _renegade_emscripten_data_child_lower STREQUAL "config")
+        if(_renegade_emscripten_data_child_lower STREQUAL "save")
             continue()
         endif()
 

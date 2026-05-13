@@ -268,6 +268,26 @@ std::string Canonicalize_Local_User_Data_Request_Path(const std::string & canoni
         return Append_Path_Component("data/save", folded_request_path);
     }
 
+    if (folded_request_path == "config" || folded_request_path == "data/config") {
+        return "data/config";
+    }
+
+    if (Starts_With(folded_request_path, "config/")) {
+        return Append_Path_Component("data", folded_request_path);
+    }
+
+    if (Starts_With(folded_request_path, "data/config/")) {
+        return folded_request_path;
+    }
+
+    if (folded_request_path == "config.dat") {
+        return "data/config/config.dat";
+    }
+
+    if (folded_request_path.find('/') == std::string::npos && Ends_With(folded_request_path, ".cfg")) {
+        return Append_Path_Component("data/config", folded_request_path);
+    }
+
     return {};
 }
 
@@ -276,9 +296,15 @@ bool Is_Local_User_Data_Request_Path(const std::string & canonical_request_path)
     return !Canonicalize_Local_User_Data_Request_Path(canonical_request_path).empty();
 }
 
-bool Should_Seed_Local_User_Data_Request_Path(const std::string &)
+bool Should_Seed_Local_User_Data_Request_Path(const std::string & canonical_request_path)
 {
-    return false;
+    const std::string canonical_user_data_path = Canonicalize_Local_User_Data_Request_Path(canonical_request_path);
+    if (canonical_user_data_path.empty()) {
+        return false;
+    }
+
+    const std::string folded_user_data_path = Fold_Path(canonical_user_data_path);
+    return folded_user_data_path != "data/save" && !Starts_With(folded_user_data_path, "data/save/");
 }
 
 bool Path_Exists_Raw(const std::string & path)

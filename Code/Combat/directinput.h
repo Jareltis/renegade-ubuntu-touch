@@ -108,6 +108,7 @@ public:
 
 	static void Acquire(void);
 	static void Unacquire(void);
+	static void Handle_Focus_Change(bool focused);
 
 	/*
 	**
