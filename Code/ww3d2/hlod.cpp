@@ -2141,7 +2141,7 @@ void HLodClass::Render(RenderInfoClass & rinfo)
 {
 	int i;
 
-	if (Is_Not_Hidden_At_All() == false) {
+	if (Is_Not_Hidden_At_All() == false && !Casts_Hidden_Shadow()) {
 		return;
 	}
 
@@ -2849,7 +2849,7 @@ bool HLodClass::Intersect_OBBox(OBBoxIntersectionTestClass & boxtest)
  *=============================================================================================*/
 void HLodClass::Prepare_LOD(CameraClass &camera)
 {
-	if (Is_Not_Hidden_At_All() == false) {
+	if (Is_Not_Hidden_At_All() == false && !Casts_Hidden_Shadow()) {
 		return;
 	}
 

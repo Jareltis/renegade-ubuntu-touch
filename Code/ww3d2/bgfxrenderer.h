@@ -171,6 +171,7 @@ public:
         const MaterialClassification &classification,
         bool receive_shadows,
         bool cast_shadows,
+        bool shadow_only,
         const Matrix4 &world,
         const Matrix4 &view,
         const Matrix4 &projection,

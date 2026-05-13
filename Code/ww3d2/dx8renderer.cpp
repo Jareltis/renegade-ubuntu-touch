@@ -102,7 +102,7 @@ static bool Shader_Composites_Into_Shadowed_Surface(const ShaderClass & shader)
 }
 
 static bool Mesh_Pass_Should_Receive_Shadows(
-	MeshClass & mesh,
+	const MeshClass & mesh,
 	unsigned pass,
 	const ShaderClass & shader,
 	bool shadows_suppressed)
@@ -121,6 +121,18 @@ static bool Mesh_Pass_Should_Receive_Shadows(
 	}
 
 	return Shader_Composites_Into_Shadowed_Surface(shader);
+}
+
+static bool Mesh_Is_Shadow_Only(const MeshClass & mesh)
+{
+	const PhysClass * shadow_owner = static_cast<const PhysClass *>(mesh.Get_User_Data());
+	const RenderObjClass * shadow_model =
+		(shadow_owner != NULL && shadow_owner->Peek_Model() != NULL) ? shadow_owner->Peek_Model() : &mesh;
+	while (shadow_model->Get_Container() != NULL) {
+		shadow_model = shadow_model->Get_Container();
+	}
+
+	return shadow_model->Casts_Hidden_Shadow() && !shadow_model->Is_Not_Hidden_At_All();
 }
 
 /**
@@ -323,6 +335,7 @@ static bool Submit_Registered_Fixed_Function_Draw(
 	const MaterialClassification & classification,
 	bool receive_shadows,
 	bool cast_shadows,
+	bool shadow_only,
 	const Matrix4 & world,
 	const Matrix4 & view,
 	const Matrix4 & projection,
@@ -353,6 +366,7 @@ static bool Submit_Registered_Fixed_Function_Draw(
 	submission.Strip = strip;
 	submission.ReceiveShadows = receive_shadows;
 	submission.CastShadows = cast_shadows;
+	submission.ShadowOnly = shadow_only;
 	return WW3D::Submit_Fixed_Function_Draw(submission);
 }
 
@@ -2028,6 +2042,7 @@ void DX8TextureCategoryClass::Render(VertexBufferClass *vertex_buffer, IndexBuff
 				pass == 0 &&
 				owner_casts_shadows &&
 				!shadows_suppressed;
+			const bool shadow_only = Mesh_Is_Shadow_Only(*mesh);
 			if ((!!mesh->Peek_Model()->Get_Flag(MeshGeometryClass::SORT)) && WW3D::Is_Sorting_Enabled()) {
 				WW3D::FixedFunctionSubmitDesc submission;
 				submission.VertexBuffer = active_vertex_buffer;
@@ -2050,6 +2065,7 @@ void DX8TextureCategoryClass::Render(VertexBufferClass *vertex_buffer, IndexBuff
 				submission.RenderState = &fixed_function_state;
 				submission.ReceiveShadows = receive_shadows;
 				submission.CastShadows = cast_shadows;
+				submission.ShadowOnly = shadow_only;
 				SortingRendererClass::Insert_Fixed_Function_Draw(
 					mesh->Get_Bounding_Sphere(),
 					submission);
@@ -2081,6 +2097,7 @@ void DX8TextureCategoryClass::Render(VertexBufferClass *vertex_buffer, IndexBuff
 					submission.Strip = renderer->Is_Strip();
 					submission.ReceiveShadows = receive_shadows;
 					submission.CastShadows = cast_shadows;
+					submission.ShadowOnly = shadow_only;
 					const bool submitted = WW3D::Submit_Fixed_Function_Draw(submission);
 					WWASSERT(submitted);
 				}
@@ -2667,6 +2684,7 @@ bool DX8MeshRendererClass::Render_Registered_Material_Passes(
 		const MaterialClassification classification =
 			BgfxRenderer::Classify_Material(pass_shader,pass_material,has_normals);
 		const bool receive_shadows = Mesh_Pass_Should_Receive_Shadows(*mesh,pass_index,pass_shader,false);
+		const bool shadow_only = Mesh_Is_Shadow_Only(*mesh);
 		Matrix4 world_matrix(mesh->Get_Transform());
 		WW3D::FixedFunctionStateDesc fixed_function_state;
 		WW3D::Capture_Current_Fixed_Function_State(fixed_function_state,pass_material);
@@ -2738,6 +2756,7 @@ bool DX8MeshRendererClass::Render_Registered_Material_Passes(
 					classification,
 					receive_shadows,
 					false,
+					shadow_only,
 					world_matrix,
 					view_transform,
 					projection_transform,
@@ -2771,6 +2790,7 @@ bool DX8MeshRendererClass::Render_Registered_Material_Passes(
 				classification,
 				receive_shadows,
 				false,
+				shadow_only,
 				world_matrix,
 				view_transform,
 				projection_transform,
@@ -2853,6 +2873,7 @@ void DX8MeshRendererClass::Render_Registered_Opaque_Meshes(void)
 			draw.Pass == 0 &&
 			owner_casts_shadows &&
 			!shadows_suppressed;
+		const bool shadow_only = Mesh_Is_Shadow_Only(*mesh);
 
 		WW3D::FixedFunctionStateDesc fixed_function_state;
 		WW3D::Capture_Current_Fixed_Function_State(fixed_function_state,draw.Material);
@@ -2873,6 +2894,7 @@ void DX8MeshRendererClass::Render_Registered_Opaque_Meshes(void)
 			draw.Classification,
 			receive_shadows,
 			cast_shadows,
+			shadow_only,
 			world_matrix,
 			view_transform,
 			projection_transform,

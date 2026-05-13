@@ -601,6 +601,7 @@ bool WW3D::Submit_Fixed_Function_Draw(const FixedFunctionSubmitDesc &submission)
 		classification,
 		submission.ReceiveShadows,
 		submission.CastShadows,
+		submission.ShadowOnly,
 		submission.WorldTransform,
 		submission.ViewTransform,
 		submission.ProjectionTransform,

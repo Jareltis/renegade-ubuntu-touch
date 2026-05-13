@@ -244,6 +244,7 @@ public:
 		bool Strip = false;
 		bool ReceiveShadows = false;
 		bool CastShadows = false;
+		bool ShadowOnly = false;
 	};
 
 

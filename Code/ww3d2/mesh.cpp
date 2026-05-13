@@ -856,7 +856,7 @@ int MeshClass::Get_Num_Polys(void) const
 void MeshClass::Render(RenderInfoClass & rinfo)
 {
 	WWPROFILE("Mesh::Render");
-	if (Is_Not_Hidden_At_All() == false) {
+	if (Is_Not_Hidden_At_All() == false && !Casts_Hidden_Shadow()) {
 		return;
 	}
 

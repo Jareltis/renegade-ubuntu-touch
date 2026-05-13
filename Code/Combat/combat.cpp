@@ -99,6 +99,13 @@
 #include "string_ids.h"
 
 
+static void Set_Star_First_Person_Shadow_Casting(SoldierGameObj *star, bool enabled)
+{
+	if (star != NULL && star->Peek_Model() != NULL) {
+		star->Peek_Model()->Set_Casts_Hidden_Shadow(enabled);
+	}
+}
+
 const int DEFAULT_MAX_SHADOWS = 4;
 
 
@@ -1185,6 +1192,7 @@ void	CombatManager::Set_Combat_Mode( int mode )
 //		IsGamePaused = (CombatMode == COMBAT_MODE_CORPSE) && IS_SOLOPLAY;
 
 		SoldierGameObj * star = COMBAT_STAR;
+		Set_Star_First_Person_Shadow_Casting(star, CombatMode == COMBAT_MODE_FIRST_PERSON);
 
 		switch ( CombatMode ) {
 
@@ -1260,6 +1268,7 @@ void	CombatManager::Update_Combat_Mode( void )
 	Vector3	pos;
 	star->Get_Position( &pos );
 	COMBAT_CAMERA->Set_Anchor_Position( pos );
+	Set_Star_First_Person_Shadow_Casting(star, CombatMode == COMBAT_MODE_FIRST_PERSON);
 
 	//XXX
 	//COMBAT_CAMERA->Enable_2D_Targeting(true);

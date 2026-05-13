@@ -220,7 +220,8 @@ bool Should_Collect_Shadow_Caster(PhysClass *obj)
 		return false;
 	}
 
-	return obj->Peek_Model()->Is_Not_Hidden_At_All();
+	RenderObjClass *model = obj->Peek_Model();
+	return model->Is_Not_Hidden_At_All() || model->Casts_Hidden_Shadow();
 }
 
 RenegadeTerrainPatchClass *Peek_Terrain_Patch(PhysClass *obj)

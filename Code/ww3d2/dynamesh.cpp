@@ -465,7 +465,9 @@ void DynamicMeshModel::Initialize_Material_Array(int pass, VertexMaterialClass *
 
 void DynamicMeshClass::Render(RenderInfoClass & rinfo)
 {
-	if (Is_Not_Hidden_At_All() == false)	return;	
+	if (Is_Not_Hidden_At_All() == false && !Casts_Hidden_Shadow()) {
+		return;
+	}
 
 	// test for an empty mesh..
 	if (PolyCount == 0 ) return;

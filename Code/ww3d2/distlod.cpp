@@ -523,7 +523,7 @@ int DistLODClass::Get_Num_Polys(void) const
  *=============================================================================================*/
 void DistLODClass::Render(RenderInfoClass & rinfo)
 {
-	if (Is_Not_Hidden_At_All() == false) {
+	if (Is_Not_Hidden_At_All() == false && !Casts_Hidden_Shadow()) {
 		return;
 	}
 

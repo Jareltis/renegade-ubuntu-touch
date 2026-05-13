@@ -284,7 +284,7 @@ void Animatable3DObjClass::Render(RenderInfoClass & rinfo)
 {
 	if (HTree == NULL) return;
 
-	if (Is_Not_Hidden_At_All() == false) {
+	if (Is_Not_Hidden_At_All() == false && !Casts_Hidden_Shadow()) {
 		return;
 	}
 

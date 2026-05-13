@@ -222,6 +222,7 @@ RenderObjClass & RenderObjClass::operator = (const RenderObjClass & that)
 		Set_Hidden(that.Is_Hidden());
 		Set_Animation_Hidden(that.Is_Animation_Hidden());
 		Set_Force_Visible(that.Is_Force_Visible());
+		Set_Casts_Hidden_Shadow(that.Casts_Hidden_Shadow());
 		Set_Collision_Type(that.Get_Collision_Type());
 		Set_Native_Screen_Size(that.Get_Native_Screen_Size());
 		IsTransformIdentity=false;

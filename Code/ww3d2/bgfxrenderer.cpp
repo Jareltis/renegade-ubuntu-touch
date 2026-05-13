@@ -3952,6 +3952,7 @@ bool Submit_Classified_Draw_Internal(
     const MaterialClassification &classification,
     bool receive_shadows,
     bool cast_shadows,
+    bool shadow_only,
     const Matrix4 &world,
     const Matrix4 &view,
     const Matrix4 &projection,
@@ -4098,9 +4099,6 @@ bool Submit_Classified_Draw_Internal(
         Resolve_Texture_Handle(stage0_texture), Resolve_Sampler_Flags(stage0_texture, 0));
     bgfx::setTexture(1, BgfxRenderer::Get_Texture1_Uniform(),
         Resolve_Texture_Handle(stage1_texture), Resolve_Sampler_Flags(stage1_texture, 1));
-    if (skinned && !BgfxRenderer::Apply_Current_Skinning_Binding()) {
-        return false;
-    }
 
     // Material classification uniforms
     bgfx::setUniform(BgfxRenderer::Get_Frag_Config_Uniform(), classification.frag_config);
@@ -4124,18 +4122,22 @@ bool Submit_Classified_Draw_Internal(
         BgfxRenderer::Apply_Texgen_Uniforms(render_state);
     }
 
-    ShadowMapManager::Bind_Shadow_Uniforms(receive_shadows);
-
     const unsigned cull_mode = render_state != nullptr
         ? render_state->CullMode
         : DX8Wrapper::Get_DX8_Render_State(D3DRS_CULLMODE);
-    uint16_t view_id = BgfxRenderer::Get_View_Id(view, projection);
+    if (!shadow_only) {
+        if (skinned && !BgfxRenderer::Apply_Current_Skinning_Binding()) {
+            return false;
+        }
+        ShadowMapManager::Bind_Shadow_Uniforms(receive_shadows);
 
-    BgfxRenderer::Apply_Render_State(
-        shader,
-        cull_mode != 0x12345678u ? cull_mode : D3DCULL_CW,
-        Resolve_Primitive_State(fill_mode));
-    bgfx::submit(view_id, BgfxRenderer::Get_Mesh_Program(classification.program, skinned));
+        uint16_t view_id = BgfxRenderer::Get_View_Id(view, projection);
+        BgfxRenderer::Apply_Render_State(
+            shader,
+            cull_mode != 0x12345678u ? cull_mode : D3DCULL_CW,
+            Resolve_Primitive_State(fill_mode));
+        bgfx::submit(view_id, BgfxRenderer::Get_Mesh_Program(classification.program, skinned));
+    }
 
     // Shadow cast pass
     const bool alpha_test_enabled = classification.frag_config[2] >= 0.0f;
@@ -4285,6 +4287,7 @@ bool BgfxRenderer::Submit_Classified_Draw(
     const MaterialClassification &classification,
     bool receive_shadows,
     bool cast_shadows,
+    bool shadow_only,
     const Matrix4 &world,
     const Matrix4 &view,
     const Matrix4 &projection,
@@ -4298,7 +4301,7 @@ bool BgfxRenderer::Submit_Classified_Draw(
         start_index, polygon_count,
         min_vertex_index, vertex_count,
         textures, shader, material, classification,
-        receive_shadows, cast_shadows,
+        receive_shadows, cast_shadows, shadow_only,
         world, view, projection, strip, lighting, render_state);
 }
 

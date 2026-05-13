@@ -391,6 +391,8 @@ public:
 	virtual void					Set_Animation_Hidden(int onoff)											{ if (onoff) { Bits &= ~IS_NOT_ANIMATION_HIDDEN; } else { Bits |= IS_NOT_ANIMATION_HIDDEN; } }
 	virtual int						Is_Force_Visible(void) const												{ return Bits & IS_FORCE_VISIBLE; }
 	virtual void					Set_Force_Visible(int onoff)          									{ if (onoff) { Bits |= IS_FORCE_VISIBLE; } else { Bits &= ~IS_FORCE_VISIBLE; } }
+	virtual int						Casts_Hidden_Shadow(void) const											{ return Bits & CASTS_HIDDEN_SHADOW; }
+	virtual void					Set_Casts_Hidden_Shadow(int onoff)										{ if (onoff) { Bits |= CASTS_HIDDEN_SHADOW; } else { Bits &= ~CASTS_HIDDEN_SHADOW; } }
 	virtual int						Has_User_Lighting(void) const												{ return Bits & HAS_USER_LIGHTING; }
 	virtual void					Set_Has_User_Lighting(bool onoff)										{ if (onoff) { Bits |= HAS_USER_LIGHTING; } else { Bits &= ~HAS_USER_LIGHTING; } }
 
@@ -442,6 +444,7 @@ protected:
 		IS_NOT_HIDDEN =				0x00000200,
 		IS_NOT_ANIMATION_HIDDEN =	0x00000400,
 		IS_FORCE_VISIBLE =			0x00000800,
+		CASTS_HIDDEN_SHADOW =		0x00001000,
 		BOUNDING_VOLUMES_VALID =	0x00002000,		
 		IS_TRANSLUCENT =				0x00004000,			// is additive or alpha blended on any poly
 		//IS_VERTEX_PROCESSOR =		0x00008000,			// is or has a vertex processor, OBSOLETE!
