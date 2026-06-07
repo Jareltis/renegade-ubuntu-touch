@@ -456,7 +456,9 @@ EditTrackedVehicleDialogClass::~EditTrackedVehicleDialogClass(void) = default;
 void EditTrackedVehicleDialogClass::On_Init_Dialog(void) {}
 void EditTrackedVehicleDialogClass::On_Command(int, int, uint32_t) {}
 
+#if defined(FREEDEDICATEDSERVER)
 void DeathOptionsPopupClass::On_Init_Dialog(void) {}
 void DeathOptionsPopupClass::On_Command(int, int, uint32_t) {}
 void FailedOptionsPopupClass::On_Init_Dialog(void) {}
 void FailedOptionsPopupClass::On_Command(int, int, uint32_t) {}
+#endif

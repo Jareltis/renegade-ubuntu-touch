@@ -4,12 +4,14 @@
 #include "combat.h"
 #include "dialogcontrol.h"
 #include "dialogmgr.h"
+#include "dialogtests.h"
 #include "gameinitmgr.h"
 #include "gamemode.h"
 #include "god.h"
 #include "string_ids.h"
 #include "translatedb.h"
 #include "useroptions.h"
+#include "WWAudio.h"
 
 ClientQuitVerificationDialogClass *ClientQuitVerificationDialogClass::_TheInstance = nullptr;
 
@@ -188,4 +190,97 @@ void ClientLanMenuDialogClass::On_Init_Dialog()
 	Disable_If_Present(this, IDC_JOIN_GAME_BUTTON);
 	Disable_If_Present(this, IDC_MENU_MP_LAN_HOST_BUTTON);
 	MenuDialogClass::On_Init_Dialog();
+}
+
+void DeathOptionsPopupClass::On_Init_Dialog(void)
+{
+	WWAudioClass::Get_Instance()->Flush_Playlist();
+
+	PopupDialogClass::On_Init_Dialog();
+
+	GameModeClass *menu_game_mode = GameModeManager::Find("Menu");
+	if (menu_game_mode != nullptr && !menu_game_mode->Is_Active()) {
+		menu_game_mode->Activate();
+	}
+	GameModeManager::Find("Combat")->Suspend();
+}
+
+void DeathOptionsPopupClass::On_Command(int ctrl_id, int message_id, uint32_t param)
+{
+	bool do_default = true;
+
+	switch (ctrl_id) {
+		case IDCANCEL:
+		case IDC_DEATH_OPTION_QUIT:
+			GameInitMgrClass::Continue_Game();
+			GameInitMgrClass::End_Game();
+			GameInitMgrClass::Display_End_Game_Menu();
+			End_Dialog();
+			do_default = false;
+			break;
+
+		case IDC_DEATH_OPTION_RESTART:
+			GameInitMgrClass::Continue_Game();
+			cGod::Restart();
+			End_Dialog();
+			break;
+
+		case IDC_DEATH_OPTION_LOAD:
+			GameInitMgrClass::Continue_Game();
+			cGod::Load_Game();
+			End_Dialog();
+			break;
+	}
+
+	if (do_default) {
+		PopupDialogClass::On_Command(ctrl_id, message_id, param);
+	}
+}
+
+void FailedOptionsPopupClass::On_Init_Dialog(void)
+{
+	WWAudioClass::Get_Instance()->Flush_Playlist();
+
+	PopupDialogClass::On_Init_Dialog();
+
+	GameModeClass *menu_game_mode = GameModeManager::Find("Menu");
+	if (menu_game_mode != nullptr && !menu_game_mode->Is_Active()) {
+		menu_game_mode->Activate();
+	}
+	GameModeManager::Find("Combat")->Suspend();
+}
+
+void FailedOptionsPopupClass::On_Command(int ctrl_id, int message_id, uint32_t param)
+{
+	bool allow_default_processing = true;
+
+	switch (ctrl_id) {
+		case IDC_FAILED_OPTION_RESTART:
+			GameInitMgrClass::Continue_Game();
+			cGod::Restart();
+			End_Dialog();
+			break;
+
+		case IDC_FAILED_OPTION_LOAD:
+			GameInitMgrClass::Continue_Game();
+			cGod::Load_Game();
+			End_Dialog();
+			break;
+
+		case IDCANCEL:
+			allow_default_processing = false;
+			break;
+
+		case IDC_MENU_MAIN_MENU_BUTTON:
+			GameInitMgrClass::Continue_Game();
+			GameInitMgrClass::End_Game();
+			GameInitMgrClass::Display_End_Game_Menu();
+			End_Dialog();
+			allow_default_processing = false;
+			break;
+	}
+
+	if (allow_default_processing) {
+		PopupDialogClass::On_Command(ctrl_id, message_id, param);
+	}
 }
