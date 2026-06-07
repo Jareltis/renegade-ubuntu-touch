@@ -16,7 +16,6 @@ Executables willl run continuously until the user closes them, so you need to us
 
 Use `cmake --build -j20` to build the project.
 The build should alway be Debug mode with ASAN and UBSAN enabled, to catch any memory errors and undefined behavior during development.
-**ALWAYS** build and run the main executable before returning to the user, to make sure that the port is working and that there are no crashes or major issues for at least 200 seconds. Should **ANY** crash or major issue be found, fix it as part of your task before returning to the user. If the user closes the game, and there are no issues that is also a valid outcome.
 
 ## General guidelines
 
@@ -28,3 +27,6 @@ The build should alway be Debug mode with ASAN and UBSAN enabled, to catch any m
 - **DO NOT TOUCH GIT** - the user will do that
 
 The original released code can be found at the git tag `original`, so if you need to check how something worked before, you can check out that tag and see the original code.
+
+
+**GAMEPLAY CODE CHANGES REQUIRE DETAILED REASONS WHY, THE GAME WAS ORIGINALLY WORKING SO THE ISSUES ARE MOST LIKELY NOT THERE, SO THEY MUST BE EXPLAINED IN DETAIL, AND THE USER MUST APPROVE THEM BEFORE IMPLEMENTING THEM.**

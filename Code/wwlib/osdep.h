@@ -765,6 +765,20 @@ inline void Invalidate_Path_Caches()
     Get_Directory_Entry_Cache().clear();
 }
 
+inline std::string & Get_Compatibility_Path_Fallback_Root()
+{
+    static std::string *root = new std::string();
+    return *root;
+}
+
+inline void Set_Compatibility_Path_Fallback_Root(const char *root)
+{
+    Get_Compatibility_Path_Fallback_Root() = root != nullptr
+        ? Trim_Trailing_Path_Separators(Normalize_Path(root))
+        : std::string();
+    Invalidate_Path_Caches();
+}
+
 inline bool Get_Path_Info(const char * path, SDL_PathInfo * info)
 {
     if (path == nullptr || path[0] == '\0') {
@@ -963,6 +977,51 @@ inline bool Resolve_Path_Case(const std::string & normalized_path, bool allow_mi
     return true;
 }
 
+inline bool Is_Absolute_Path(const std::string & path)
+{
+    return !path.empty()
+        && (Is_Path_Separator(path[0]) || (path.size() > 1 && path[1] == ':'));
+}
+
+inline bool Is_Legacy_Game_Data_Path(const std::string & normalized_path)
+{
+    if (normalized_path.size() < 4 || Is_Absolute_Path(normalized_path)) {
+        return false;
+    }
+
+    if (::strncasecmp(normalized_path.c_str(), "data", 4) != 0) {
+        return false;
+    }
+
+    return normalized_path.size() == 4 || Is_Path_Separator(normalized_path[4]);
+}
+
+inline bool Resolve_Existing_Path_Local(const std::string & normalized_path, std::string & resolved_path)
+{
+    if (Path_Exists(normalized_path)) {
+        resolved_path = normalized_path;
+        return true;
+    }
+
+    return Resolve_Path_Case(normalized_path, false, resolved_path);
+}
+
+inline bool Resolve_Path_With_Fallback_Root(const std::string & normalized_path, bool allow_missing_leaf, std::string & resolved_path)
+{
+    const std::string &fallback_root = Get_Compatibility_Path_Fallback_Root();
+    if (fallback_root.empty() || normalized_path.empty() || Is_Absolute_Path(normalized_path)) {
+        return false;
+    }
+
+    const std::string fallback_path = Join_Path(fallback_root, normalized_path);
+    if (Path_Exists(fallback_path)) {
+        resolved_path = fallback_path;
+        return true;
+    }
+
+    return Resolve_Path_Case(fallback_path, allow_missing_leaf, resolved_path);
+}
+
 inline bool Resolve_Existing_Path(const char * path, std::string & resolved_path)
 {
     const std::string normalized = Normalize_Path(path);
@@ -974,18 +1033,22 @@ inline bool Resolve_Existing_Path(const char * path, std::string & resolved_path
         return true;
     }
 
-    if (Path_Exists(normalized)) {
-        resolved_path = normalized;
+    if (Is_Legacy_Game_Data_Path(normalized) && Resolve_Path_With_Fallback_Root(normalized, false, resolved_path)) {
         Cache_Resolved_Path(normalized, resolved_path);
         return true;
     }
 
-    if (!Resolve_Path_Case(normalized, false, resolved_path)) {
-        return false;
+    if (Resolve_Existing_Path_Local(normalized, resolved_path)) {
+        Cache_Resolved_Path(normalized, resolved_path);
+        return true;
     }
 
-    Cache_Resolved_Path(normalized, resolved_path);
-    return true;
+    if (Resolve_Path_With_Fallback_Root(normalized, false, resolved_path)) {
+        Cache_Resolved_Path(normalized, resolved_path);
+        return true;
+    }
+
+    return false;
 }
 
 inline bool Resolve_Path_For_Access(const char * path, bool allow_missing_leaf, std::string & resolved_path)
@@ -1001,6 +1064,10 @@ inline bool Resolve_Path_For_Access(const char * path, bool allow_missing_leaf, 
     const std::string normalized = Normalize_Path(path);
     if (normalized.empty()) {
         return false;
+    }
+
+    if (Is_Legacy_Game_Data_Path(normalized) && Resolve_Path_With_Fallback_Root(normalized, true, resolved_path)) {
+        return true;
     }
 
     return Resolve_Path_Case(normalized, true, resolved_path);

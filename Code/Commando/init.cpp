@@ -325,6 +325,7 @@ GameDataDirectories Resolve_Game_Data_Directories(void)
 			GameDataDirectories directories;
 			directories.Found = true;
 			Populate_Game_Data_Directories(root_candidate, candidate.Label, directories);
+			renegade_osdep::Set_Compatibility_Path_Fallback_Root(directories.Root.c_str());
 			std::printf("Game data root: %s (%s)\n", directories.Root.c_str(), directories.SourceLabel.c_str());
 			return directories;
 		}
@@ -342,6 +343,7 @@ GameDataDirectories Resolve_Game_Data_Directories(void)
 		std::fprintf(stderr, "  %s: %s\n", candidate.Label, candidate.Path.c_str());
 	}
 	std::fprintf(stderr, "Falling back to: %s\n", fallback_directories.Root.c_str());
+	renegade_osdep::Set_Compatibility_Path_Fallback_Root(fallback_directories.Root.c_str());
 	return fallback_directories;
 }
 
