@@ -28,6 +28,7 @@ constexpr char kRenegadeEmscriptenCacheRoot[] = "/renegade-cache";
 constexpr char kRenegadeEmscriptenAssetCacheRoot[] = "/renegade-cache/assets";
 constexpr char kRenegadeEmscriptenUserCacheRoot[] = "/renegade-cache/user";
 constexpr Sint64 kRenegadeEmscriptenRangeChunkSize = 512 * 1024;
+constexpr std::size_t kRenegadeEmscriptenMaxResidentRangeChunksPerFile = 64;
 
 std::string Normalize_Path_Separators(std::string path)
 {
@@ -396,10 +397,17 @@ std::mutex & Get_Manifest_Mutex()
     return mutex;
 }
 
+struct RangeChunkCacheEntry {
+    std::vector<unsigned char> data;
+    std::uint64_t last_access = 0;
+};
+
 struct RangeFileCache {
     std::string remote_relative_path;
     Sint64 size = -1;
-    std::unordered_map<Sint64, std::vector<unsigned char>> chunks;
+    std::unordered_map<Sint64, RangeChunkCacheEntry> chunks;
+    std::uint32_t open_stream_count = 0;
+    std::uint64_t next_access = 0;
     std::mutex mutex;
 };
 
@@ -1446,6 +1454,52 @@ bool Has_Range_Chunk_Loaded(const std::shared_ptr<RangeFileCache> & file_cache, 
     return file_cache->chunks.find(chunk_index) != file_cache->chunks.end();
 }
 
+void Trim_Range_File_Cache_Locked(RangeFileCache & file_cache, Sint64 protected_chunk_index)
+{
+    while (file_cache.chunks.size() > kRenegadeEmscriptenMaxResidentRangeChunksPerFile) {
+        auto oldest = file_cache.chunks.end();
+        for (auto chunk = file_cache.chunks.begin(); chunk != file_cache.chunks.end(); ++chunk) {
+            if (chunk->first == protected_chunk_index) {
+                continue;
+            }
+            if (oldest == file_cache.chunks.end() || chunk->second.last_access < oldest->second.last_access) {
+                oldest = chunk;
+            }
+        }
+
+        if (oldest == file_cache.chunks.end()) {
+            break;
+        }
+        file_cache.chunks.erase(oldest);
+    }
+}
+
+void Retain_Range_File_Cache(const std::shared_ptr<RangeFileCache> & file_cache)
+{
+    if (!file_cache) {
+        return;
+    }
+
+    std::scoped_lock lock(file_cache->mutex);
+    ++file_cache->open_stream_count;
+}
+
+void Release_Range_File_Cache(const std::shared_ptr<RangeFileCache> & file_cache)
+{
+    if (!file_cache) {
+        return;
+    }
+
+    std::scoped_lock lock(file_cache->mutex);
+    if (file_cache->open_stream_count > 0) {
+        --file_cache->open_stream_count;
+    }
+    if (file_cache->open_stream_count == 0) {
+        file_cache->chunks.clear();
+        file_cache->next_access = 0;
+    }
+}
+
 bool Ensure_Range_Chunk_Span_Loaded(const std::shared_ptr<RangeFileCache> & file_cache, Sint64 first_chunk_index, Sint64 chunk_count)
 {
 #if !(defined(__EMSCRIPTEN__) && RENEGADE_EMSCRIPTEN_LAZY_FETCH_GAME_DATA)
@@ -1489,12 +1543,14 @@ bool Ensure_Range_Chunk_Span_Loaded(const std::shared_ptr<RangeFileCache> & file
     Sint64 chunk_index = first_chunk_index;
     while (offset < span_data.size()) {
         const std::size_t chunk_size = std::min<std::size_t>(span_data.size() - offset, static_cast<std::size_t>(kRenegadeEmscriptenRangeChunkSize));
-        chunks.emplace(chunk_index,
-            std::vector<unsigned char>(span_data.begin() + static_cast<std::ptrdiff_t>(offset),
-                span_data.begin() + static_cast<std::ptrdiff_t>(offset + chunk_size)));
+        RangeChunkCacheEntry & chunk = chunks[chunk_index];
+        chunk.data.assign(span_data.begin() + static_cast<std::ptrdiff_t>(offset),
+            span_data.begin() + static_cast<std::ptrdiff_t>(offset + chunk_size));
+        chunk.last_access = ++file_cache->next_access;
         offset += chunk_size;
         ++chunk_index;
     }
+    Trim_Range_File_Cache_Locked(*file_cache, first_chunk_index);
     return true;
 #endif
 }
@@ -1617,13 +1673,15 @@ size_t SDLCALL Range_Stream_Read(void * userdata, void * ptr, size_t size, SDL_I
             }
 
             const size_t chunk_offset = static_cast<size_t>(absolute_offset % kRenegadeEmscriptenRangeChunkSize);
-            if (chunk_offset >= chunk->second.size()) {
+            if (chunk_offset >= chunk->second.data.size()) {
                 break;
             }
 
-            const size_t available = chunk->second.size() - chunk_offset;
+            chunk->second.last_access = ++stream->file->next_access;
+            const size_t available = chunk->second.data.size() - chunk_offset;
             to_copy = std::min(available, requested - copied);
-            std::memcpy(output + copied, chunk->second.data() + chunk_offset, to_copy);
+            std::memcpy(output + copied, chunk->second.data.data() + chunk_offset, to_copy);
+            Trim_Range_File_Cache_Locked(*stream->file, chunk_index);
         }
 
         Prefetch_Range_Chunk(stream->file, chunk_index + 1);
@@ -1656,7 +1714,10 @@ bool SDLCALL Range_Stream_Flush(void *, SDL_IOStatus * status)
 
 bool SDLCALL Range_Stream_Close(void * userdata)
 {
-    delete static_cast<RangeStreamState *>(userdata);
+    std::unique_ptr<RangeStreamState> stream(static_cast<RangeStreamState *>(userdata));
+    if (stream) {
+        Release_Range_File_Cache(stream->file);
+    }
     return true;
 }
 
@@ -1690,8 +1751,10 @@ SDL_IOStream * Open_Range_Stream(const std::string & canonical_remote_path)
     }
 
     stream_state->file = file_cache;
+    Retain_Range_File_Cache(file_cache);
     SDL_IOStream * stream = SDL_OpenIO(&Range_Stream_Interface(), stream_state);
     if (!stream) {
+        Release_Range_File_Cache(file_cache);
         delete stream_state;
         return nullptr;
     }
