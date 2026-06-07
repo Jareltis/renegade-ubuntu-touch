@@ -1111,6 +1111,9 @@ inline SDL_IOStream * Open_C_File(const char * filename, const char * mode)
     if (filename != nullptr) {
         SDL_IOStream * stream = renegade_emscripten_assets::Open_File(Normalize_Path(filename), mode);
         if (stream != nullptr) {
+            if (Mode_Can_Create_File(mode)) {
+                Invalidate_Path_Caches();
+            }
             return stream;
         }
     }
