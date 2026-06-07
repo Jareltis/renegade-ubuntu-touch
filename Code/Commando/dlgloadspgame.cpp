@@ -53,6 +53,7 @@
 #include "registry.h"
 #include "_globals.h"
 #include "specialbuilds.h"
+#include "osdep.h"
 
 namespace
 {
@@ -134,6 +135,7 @@ LoadSPGameMenuClass *	LoadSPGameMenuClass::_TheInstance	= NULL;
 void
 LoadSPGameMenuClass::On_Init_Dialog (void)
 {
+	renegade_osdep::Invalidate_Path_Caches ();
 	EntryMetadataList.Delete_All ();
 
 	//
