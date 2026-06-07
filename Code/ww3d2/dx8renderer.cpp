@@ -123,10 +123,10 @@ static bool Mesh_Pass_Should_Receive_Shadows(
 	return Shader_Composites_Into_Shadowed_Surface(shader);
 }
 
-static bool Mesh_Is_Shadow_Only(const MeshClass & mesh)
+static bool Mesh_Is_Shadow_Only(MeshClass & mesh)
 {
-	const PhysClass * shadow_owner = static_cast<const PhysClass *>(mesh.Get_User_Data());
-	const RenderObjClass * shadow_model =
+	PhysClass * shadow_owner = static_cast<PhysClass *>(mesh.Get_User_Data());
+	RenderObjClass * shadow_model =
 		(shadow_owner != NULL && shadow_owner->Peek_Model() != NULL) ? shadow_owner->Peek_Model() : &mesh;
 	while (shadow_model->Get_Container() != NULL) {
 		shadow_model = shadow_model->Get_Container();
