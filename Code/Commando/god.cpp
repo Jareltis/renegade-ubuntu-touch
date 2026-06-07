@@ -582,5 +582,3 @@ void cGod::Reset_Inventory( void )
 {
 	LevelStartInventory.Reset();
 }
-
-

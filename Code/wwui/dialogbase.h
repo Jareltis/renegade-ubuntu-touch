@@ -151,7 +151,7 @@ public:
 	void						Show (bool onoff)			{ IsVisible = onoff; }
 	bool						Is_Visible (void) const	{ return IsVisible; }
 	void						Set_Dirty(bool onoff=true);
-	void						On_Screen_Resolution_Changed (void);
+	virtual void			On_Screen_Resolution_Changed (void);
 
 	//
 	//	Position control

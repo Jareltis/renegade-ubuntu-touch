@@ -56,7 +56,9 @@ const int	TITLE_BORDER_HEIGHT	= 8;
 //
 ////////////////////////////////////////////////////////////////
 PopupDialogClass::PopupDialogClass (int res_id)	:
-	DialogBaseClass (res_id)
+	DialogBaseClass (res_id),
+	IsBackgroundDarkened (true),
+	IsBackgroundDirty (true)
 {
 	//
 	//	Configure the renderers
@@ -69,11 +71,6 @@ PopupDialogClass::PopupDialogClass (int res_id)	:
 	//	Force this renderer to always render
 	//
 	BlackoutRenderer.Set_Depth_Compare (ShaderClass::PASS_ALWAYS);
-
-	//
-	// By default, popup backgrounds are dark
-	//
-	IsBackgroundDarkened = true;
 
 	return ;
 }
@@ -93,8 +90,22 @@ PopupDialogClass::~PopupDialogClass (void)
 void PopupDialogClass::Set_Title(const WCHAR* title)
 	{
 	DialogBaseClass::Set_Title(title);
-	Build_Background_Renderers();
+	IsBackgroundDirty = true;
 	}
+
+
+////////////////////////////////////////////////////////////////
+//
+//	On_Screen_Resolution_Changed
+//
+////////////////////////////////////////////////////////////////
+void
+PopupDialogClass::On_Screen_Resolution_Changed (void)
+{
+	DialogBaseClass::On_Screen_Resolution_Changed ();
+	IsBackgroundDirty = true;
+	return ;
+}
 
 
 ////////////////////////////////////////////////////////////////
@@ -108,7 +119,7 @@ PopupDialogClass::On_Init_Dialog (void)
 	//
 	//	Generate the backdrop
 	//
-	Build_Background_Renderers ();
+	IsBackgroundDirty = true;
 
 	DialogBaseClass::On_Init_Dialog ();
 
@@ -187,6 +198,7 @@ PopupDialogClass::Build_Background_Renderers (void)
 		}
 	}
 
+	IsBackgroundDirty = false;
 	return ;
 }
 
@@ -199,6 +211,10 @@ PopupDialogClass::Build_Background_Renderers (void)
 void
 PopupDialogClass::Render (void)
 {
+	if (IsBackgroundDirty) {
+		Build_Background_Renderers ();
+	}
+
 	//
 	//	Render the backdrop
 	//

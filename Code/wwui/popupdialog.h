@@ -85,6 +85,7 @@ public:
 	virtual void				Render (void);
 
 	virtual void Set_Title(const WCHAR* title);
+	virtual void				On_Screen_Resolution_Changed (void);
 
 protected:
 
@@ -96,7 +97,7 @@ protected:
 	//
 	// Set whether or not background is darkened
 	//
-	void				Set_Background_Darkened(bool flag)		{ IsBackgroundDarkened = flag; }
+	void				Set_Background_Darkened(bool flag)		{ IsBackgroundDarkened = flag; IsBackgroundDirty = true; }
 
 	//
 	//	From DialogBaseClass
@@ -111,9 +112,9 @@ protected:
 	Render2DClass				BackgroundRenderer;
 	Render2DSentenceClass	TextRenderer;
 	bool							IsBackgroundDarkened;
+	bool							IsBackgroundDirty;
 
 };
 
 
 #endif //__POPUP_DIALOG_H
-
