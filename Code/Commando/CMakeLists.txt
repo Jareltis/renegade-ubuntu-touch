@@ -83,8 +83,11 @@ set(COMMANDO_EXECUTABLE_SOURCES
 set(COMMANDO_CLIENT_MENU_SOURCES
     DlgMessageBox.cpp
     dlgcncreference.cpp
+    dlgcncbattleinfo.cpp
     dlgcncpurchasemainmenu.cpp
     dlgcncpurchasemenu.cpp
+    dlgcncserverinfo.cpp
+    dlgcncteaminfo.cpp
     dlgcharacteroptions.cpp
     dlgcheatoptions.cpp
     IngameQuitMessageBox.cpp

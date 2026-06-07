@@ -240,6 +240,7 @@ void DlgMsgBox::On_Command(int, int, uint32_t)
 }
 #endif
 
+#if defined(FREEDEDICATEDSERVER)
 CNCServerInfoDialogClass::CNCServerInfoDialogClass(void) : MenuDialogClass(0)
 {
 }
@@ -263,6 +264,7 @@ CNCBattleInfoDialogClass::CNCBattleInfoDialogClass(void) : MenuDialogClass(0)
 CNCBattleInfoDialogClass::~CNCBattleInfoDialogClass(void) = default;
 void CNCBattleInfoDialogClass::On_Init_Dialog(void) {}
 void CNCBattleInfoDialogClass::On_Frame_Update(void) {}
+#endif
 
 #if defined(FREEDEDICATEDSERVER)
 MPIngameChatPopupClass::MPIngameChatPopupClass(void)
