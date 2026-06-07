@@ -95,8 +95,11 @@ constexpr unsigned kUnsetRenderState = 0x12345678u;
 constexpr std::uint32_t MaxSubmitLights = WW3D::MAX_SUBMIT_LIGHTS;
 constexpr uint16_t SkinPaletteWidth = 1024;
 constexpr uint16_t SkinPaletteHeight = 512;
+constexpr std::uint32_t LegacyTransientVertexBufferBytes = 32u << 20;
+constexpr std::uint32_t LegacyTransientIndexBufferBytes = 8u << 20;
 
 constexpr uint16_t InvalidFrameBufferIndex = UINT16_MAX;
+bool LoggedTransientBufferExhaustion = false;
 
 struct ViewTransformState
 {
@@ -2065,6 +2068,8 @@ bool BgfxRenderer::Init(void *window_handle, bool lite)
     init.resolution.width = Width;
     init.resolution.height = Height;
     init.resolution.reset = Get_Reset_Flags();
+    init.limits.maxTransientVbSize = LegacyTransientVertexBufferBytes;
+    init.limits.maxTransientIbSize = LegacyTransientIndexBufferBytes;
 
     bool initialized = false;
     const char *video_driver = SDL_GetCurrentVideoDriver();
@@ -4007,8 +4012,22 @@ bool Submit_Classified_Draw_Internal(
         use_direct_index_buffer = true;
     }
 
-    if ((!use_direct_vertex_buffer && bgfx::getAvailTransientVertexBuffer(vertex_count, layout) < vertex_count) ||
-        (!use_direct_index_buffer && bgfx::getAvailTransientIndexBuffer(submitted_index_count) < submitted_index_count)) {
+    const uint32_t available_transient_vertices = use_direct_vertex_buffer
+        ? vertex_count
+        : bgfx::getAvailTransientVertexBuffer(vertex_count, layout);
+    const uint32_t available_transient_indices = use_direct_index_buffer
+        ? submitted_index_count
+        : bgfx::getAvailTransientIndexBuffer(submitted_index_count);
+    if (available_transient_vertices < vertex_count || available_transient_indices < submitted_index_count) {
+        if (!LoggedTransientBufferExhaustion) {
+            LoggedTransientBufferExhaustion = true;
+            WWDEBUG_SAY((
+                "BgfxRenderer transient buffer exhausted: requested %u vertices/%u indices, available %u/%u\n",
+                static_cast<unsigned>(vertex_count),
+                static_cast<unsigned>(submitted_index_count),
+                static_cast<unsigned>(available_transient_vertices),
+                static_cast<unsigned>(available_transient_indices)));
+        }
         return false;
     }
 

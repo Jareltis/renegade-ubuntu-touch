@@ -14,7 +14,7 @@ Executables willl run continuously until the user closes them, so you need to us
 
 ## Building the project
 
-Use `cmake --build -j20` to build the project. The main windows build is in build-win.
+Use `cmake --build -j20` to build the project.
 The build should alway be Debug mode with ASAN and UBSAN enabled, to catch any memory errors and undefined behavior during development.
 **ALWAYS** build and run the main executable before returning to the user, to make sure that the port is working and that there are no crashes or major issues for at least 200 seconds. Should **ANY** crash or major issue be found, fix it as part of your task before returning to the user. If the user closes the game, and there are no issues that is also a valid outcome.
 
@@ -23,31 +23,8 @@ The build should alway be Debug mode with ASAN and UBSAN enabled, to catch any m
 - use asan and ubsan to catch memory errors and undefined behavior during development
 - do not stub any functionality, if you port a part of the codebase, make sure the port is **COMPLETE** and fully functional, even if it's not perfect or optimized. we want to have a working port as soon as possible, and then we can improve it later.
 - keep the original code structure and organization as much as possible, do not move files around or change the directory structure, just port the code in place.
-- if there is any decision to be made about how to implement something, or if there are any questions or uncertainties about how to proceed, use the `askQuestions` tool.
 - do not modify game code, only the updates to modern integration (like sound, render, input). we want to preserve functionality as much as possible, and not introduce new bugs or changes to the original game logic.
 - the original pre-port code can be accessed with the git tag `original`, so if you need to check how something worked before, you can check out that tag and see the original code.
-
-
 - **DO NOT TOUCH GIT** - the user will do that
-
-## Renderer porting
-
-- when you port a part of the renderer, remove the corresponding null and headless renderer parts
-- stay as close to the d3d original as possible
-- make sure to not do a lot of CPU work, we are porting to modern render APIs so use the GPU where feasible
-
-## **ACCEPTABLE CHANGES**
-
-the following is acceptable:
-- compiler/OS fixes (like updating code for modern compilers or case insensitive file opening)
-- implementation replacement for cross platform support (for example d3d-->bgfx, native system interaction -->SDL3)
-- removal of legacy things for good reasons (like CPU detection, because it is no longer required on modern systems)
-
-the following **MUST** be changed:
-- **ANY** win32 or linux specific behaviour (we want the codebase to be 100% cross platform, without any win32 specific code or dependencies)
-- wide strings (we want to use UTF-8 everywhere, and not have any wide string dependencies in the codebase)
-- checking for _WIN32 or similar is a code smell, we want to remove all of those and replace them with more generic cross platform code, for example using SDL3 for input and file system instead of win32 API.
-
-**ANYTHING ELSE IS NOT ACCEPTABLE** - we want to avoid changing behaviour of the original game as much as possible, and we want to preserve the original game logic and functionality as much as possible.
 
 The original released code can be found at the git tag `original`, so if you need to check how something worked before, you can check out that tag and see the original code.
