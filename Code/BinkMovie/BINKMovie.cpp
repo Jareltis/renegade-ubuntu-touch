@@ -29,7 +29,6 @@
 
 #include <algorithm>
 #include <cstring>
-#include <vector>
 
 namespace
 {
@@ -86,8 +85,6 @@ class BINKMovieClass
 			bgfx::TextureHandle ChromaTexture = BGFX_INVALID_HANDLE;
 			bgfx::TextureFormat::Enum LumaFormat = bgfx::TextureFormat::Count;
 			bgfx::TextureFormat::Enum ChromaFormat = bgfx::TextureFormat::Count;
-			std::vector<uint8_t> LumaUploadBuffer;
-			std::vector<uint8_t> ChromaUploadBuffer;
 		};
 
 		MovieTextureState MovieTextures;
@@ -124,23 +121,24 @@ namespace
 			&& bgfx::isTextureValid(0, false, 1, format, kMovieSamplerFlags);
 	}
 
-	void Pack_Luma_Upload(std::vector<uint8_t> &dest, const BINKFRAMEPLANES &planes, bgfx::TextureFormat::Enum format)
+	const bgfx::Memory *Pack_Luma_Upload(const BINKFRAMEPLANES &planes, bgfx::TextureFormat::Enum format)
 	{
 		const size_t width = static_cast<size_t>(planes.LumaWidth);
 		const size_t height = static_cast<size_t>(planes.LumaHeight);
+		const uint32_t bytes_per_pixel = format == bgfx::TextureFormat::R8 ? 1U : 4U;
+		const bgfx::Memory *memory = bgfx::alloc(static_cast<uint32_t>(width * height * bytes_per_pixel));
+		uint8_t *dest = memory->data;
 		if (format == bgfx::TextureFormat::R8) {
-			dest.resize(width * height);
 			for (size_t y = 0; y < height; ++y) {
 				const uint8_t *src_row = planes.YPlane + y * static_cast<size_t>(planes.YStride);
-				std::memcpy(dest.data() + y * width, src_row, width);
+				std::memcpy(dest + y * width, src_row, width);
 			}
-			return;
+			return memory;
 		}
 
-		dest.resize(width * height * 4U);
 		for (size_t y = 0; y < height; ++y) {
 			const uint8_t *src_row = planes.YPlane + y * static_cast<size_t>(planes.YStride);
-			uint8_t *dst_row = dest.data() + y * width * 4U;
+			uint8_t *dst_row = dest + y * width * 4U;
 			for (size_t x = 0; x < width; ++x) {
 				const uint8_t value = src_row[x];
 				dst_row[x * 4U + 0U] = value;
@@ -149,31 +147,33 @@ namespace
 				dst_row[x * 4U + 3U] = 255U;
 			}
 		}
+		return memory;
 	}
 
-	void Pack_Chroma_Upload(std::vector<uint8_t> &dest, const BINKFRAMEPLANES &planes, bgfx::TextureFormat::Enum format)
+	const bgfx::Memory *Pack_Chroma_Upload(const BINKFRAMEPLANES &planes, bgfx::TextureFormat::Enum format)
 	{
 		const size_t width = static_cast<size_t>(planes.ChromaWidth);
 		const size_t height = static_cast<size_t>(planes.ChromaHeight);
+		const uint32_t bytes_per_pixel = format == bgfx::TextureFormat::RG8 ? 2U : 4U;
+		const bgfx::Memory *memory = bgfx::alloc(static_cast<uint32_t>(width * height * bytes_per_pixel));
+		uint8_t *dest = memory->data;
 		if (format == bgfx::TextureFormat::RG8) {
-			dest.resize(width * height * 2U);
 			for (size_t y = 0; y < height; ++y) {
 				const uint8_t *u_row = planes.UPlane + y * static_cast<size_t>(planes.UStride);
 				const uint8_t *v_row = planes.VPlane + y * static_cast<size_t>(planes.VStride);
-				uint8_t *dst_row = dest.data() + y * width * 2U;
+				uint8_t *dst_row = dest + y * width * 2U;
 				for (size_t x = 0; x < width; ++x) {
 					dst_row[x * 2U + 0U] = u_row[x];
 					dst_row[x * 2U + 1U] = v_row[x];
 				}
 			}
-			return;
+			return memory;
 		}
 
-		dest.resize(width * height * 4U);
 		for (size_t y = 0; y < height; ++y) {
 			const uint8_t *u_row = planes.UPlane + y * static_cast<size_t>(planes.UStride);
 			const uint8_t *v_row = planes.VPlane + y * static_cast<size_t>(planes.VStride);
-			uint8_t *dst_row = dest.data() + y * width * 4U;
+			uint8_t *dst_row = dest + y * width * 4U;
 			for (size_t x = 0; x < width; ++x) {
 				dst_row[x * 4U + 0U] = u_row[x];
 				dst_row[x * 4U + 1U] = v_row[x];
@@ -181,6 +181,7 @@ namespace
 				dst_row[x * 4U + 3U] = 255U;
 			}
 		}
+		return memory;
 	}
 #endif
 }
@@ -497,8 +498,8 @@ void BINKMovieClass::Render()
 			&& bgfx::isValid(MovieTextures.LumaTexture)
 			&& bgfx::isValid(MovieTextures.ChromaTexture)) {
 			FullRangeVideo = (planes.Flags & BINKFRAMEPLANES_FULL_RANGE) != 0U;
-			Pack_Luma_Upload(MovieTextures.LumaUploadBuffer, planes, MovieTextures.LumaFormat);
-			Pack_Chroma_Upload(MovieTextures.ChromaUploadBuffer, planes, MovieTextures.ChromaFormat);
+			const bgfx::Memory *luma_upload = Pack_Luma_Upload(planes, MovieTextures.LumaFormat);
+			const bgfx::Memory *chroma_upload = Pack_Chroma_Upload(planes, MovieTextures.ChromaFormat);
 
 			bgfx::updateTexture2D(
 				MovieTextures.LumaTexture,
@@ -508,7 +509,7 @@ void BINKMovieClass::Render()
 				0,
 				static_cast<uint16_t>(planes.LumaWidth),
 				static_cast<uint16_t>(planes.LumaHeight),
-				bgfx::copy(MovieTextures.LumaUploadBuffer.data(), static_cast<uint32_t>(MovieTextures.LumaUploadBuffer.size())));
+				luma_upload);
 			bgfx::updateTexture2D(
 				MovieTextures.ChromaTexture,
 				0,
@@ -517,7 +518,7 @@ void BINKMovieClass::Render()
 				0,
 				static_cast<uint16_t>(planes.ChromaWidth),
 				static_cast<uint16_t>(planes.ChromaHeight),
-				bgfx::copy(MovieTextures.ChromaUploadBuffer.data(), static_cast<uint32_t>(MovieTextures.ChromaUploadBuffer.size())));
+				chroma_upload);
 		}
 #else
 		BinkCopyToBuffer(Bink, TempBuffer, Bink->Width * 2, Bink->Height, 0, 0, BINKSURFACE565|BINKCOPYNOSCALING);

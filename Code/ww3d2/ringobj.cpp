@@ -649,7 +649,7 @@ int RingRenderObjClass::Class_ID(void) const
  *=============================================================================================*/
 void RingRenderObjClass::Render(RenderInfoClass & rinfo)
 {
-	if (Is_Not_Hidden_At_All() == false) {
+	if (rinfo.Is_Shadow_Cast_Only() || Is_Not_Hidden_At_All() == false) {
 		return;
 	}
 	

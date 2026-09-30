@@ -129,7 +129,7 @@ protected:
 
 /**
 ** Dynamic vertex buffer access stages ordinary dynamic submissions in CPU memory
-** until the renderer copies them into bgfx transient buffers at submit time.
+** until the renderer copies them into reusable bgfx geometry streams at submit time.
 ** Sorted translucent paths keep their dedicated CPU-resident sorting buffers.
 **
 ** NOTE: Dynamic vertex buffer accessors should only be used locally!

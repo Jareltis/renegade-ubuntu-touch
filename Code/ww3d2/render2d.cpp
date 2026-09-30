@@ -136,12 +136,12 @@ Render2DClass::Overlay_State_From_Shader(const ShaderClass &shader)
 
 void	Render2DClass::Reset(void)
 {
-	Refresh_Coordinate_Range();
 	Vertices.Reset_Active();
 	UVCoordinates.Reset_Active();
 	Colors.Reset_Active();
 	Indices.Reset_Active();
 
+	Refresh_Coordinate_Range();
 	Update_Bias(); // Keep the bias updated
 }
 
@@ -236,9 +236,18 @@ void Render2DClass::Refresh_Coordinate_Range( void )
 		return;
 	}
 
+	const Vector2 old_scale = CoordinateScale;
+	const Vector2 old_offset = BiasedCoordinateOffset;
 	CoordinateRange = screen_range;
 	Apply_Coordinate_Range(CoordinateScale, CoordinateOffset, CoordinateRange);
 	Update_Bias();
+
+	// Retained vertices are in clip space; keep their pixel coordinates on resize.
+	const Vector2 scale_ratio(CoordinateScale.X / old_scale.X, CoordinateScale.Y / old_scale.Y);
+	for (int i = 0; i < Vertices.Count(); ++i) {
+		Vertices[i].X = (Vertices[i].X - old_offset.X) * scale_ratio.X + BiasedCoordinateOffset.X;
+		Vertices[i].Y = (Vertices[i].Y - old_offset.Y) * scale_ratio.Y + BiasedCoordinateOffset.Y;
+	}
 }
 
 void	  Render2DClass::Update_Bias( void )
@@ -282,7 +291,6 @@ Vector2 Render2DClass::Convert_Vert( const Vector2 & v )
 */
 void Render2DClass::Convert_Vert( Vector2 & vert_out, const Vector2 & vert_in )
 {
-	Refresh_Coordinate_Range();
 	// Convert to (-1,1)-(1,-1)
 	vert_out.X = vert_in.X * CoordinateScale.X + BiasedCoordinateOffset.X;
 	vert_out.Y = vert_in.Y * CoordinateScale.Y + BiasedCoordinateOffset.Y;
@@ -290,7 +298,6 @@ void Render2DClass::Convert_Vert( Vector2 & vert_out, const Vector2 & vert_in )
 
 void Render2DClass::Convert_Vert( Vector2 & vert_out, float x_in, float y_in )
 {
-	Refresh_Coordinate_Range();
 	// Convert to (-1,1)-(1,-1)
 	vert_out.X = x_in * CoordinateScale.X + BiasedCoordinateOffset.X;
 	vert_out.Y = y_in * CoordinateScale.Y + BiasedCoordinateOffset.Y;
@@ -507,6 +514,7 @@ void	Render2DClass::Add_Quad( const RectClass & screen, unsigned long color )
 */
 void	Render2DClass::Add_Tri( const Vector2 & v0, const Vector2 & v1, const Vector2 & v2, const Vector2 & uv0, const Vector2 & uv1, const Vector2 & uv2, unsigned long color )
 {
+	Refresh_Coordinate_Range();
 	int old_vert_count = Vertices.Count();
 
 	// Add the verticies (translated to new coordinates)
@@ -596,6 +604,8 @@ void Render2DClass::Render(void)
 	if ( !Indices.Count() || IsHidden || !WW3D::Is_Device_Ready()) {
 		return;
 	}
+
+	Refresh_Coordinate_Range();
 
 	const bool has_texture =
 		OverlayState.Texturing && Texture != NULL;

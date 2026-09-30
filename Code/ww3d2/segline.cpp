@@ -328,7 +328,7 @@ int SegmentedLineClass::Get_Num_Polys(void) const
 
 void SegmentedLineClass::Render(RenderInfoClass & rinfo)
 {
-	if (Is_Not_Hidden_At_All() == false) {
+	if (rinfo.Is_Shadow_Cast_Only() || Is_Not_Hidden_At_All() == false) {
 		return ;
 	}
 
@@ -580,5 +580,4 @@ bool SegmentedLineClass::Cast_Ray(RayCollisionTestClass & raytest)
 
 	return retval;
 }
-
 

@@ -967,7 +967,6 @@ TextureClass * WW3DAssetManager::Get_Texture(
 		tex = NEW_REF(TextureClass, (lower_case_name, filename, mip_level_count, texture_format, allow_compression));
 		TextureHash.Insert(tex->Get_Texture_Name(),tex);
 	}
-
 	tex->Add_Ref();
 	return tex;
 }

@@ -221,6 +221,10 @@ bool Should_Collect_Shadow_Caster(PhysClass *obj)
 	}
 
 	RenderObjClass *model = obj->Peek_Model();
+	// Terrain batches receive shadows but do not generate them.
+	if (model->Class_ID() == RenderObjClass::CLASSID_RENEGADE_TERRAIN) {
+		return false;
+	}
 	return model->Is_Not_Hidden_At_All() || model->Casts_Hidden_Shadow();
 }
 
@@ -1226,6 +1230,8 @@ void PhysicsSceneClass::Pre_Render_Processing(CameraClass & camera)
 #endif
 	}
 
+	Optimize_Shadow_Caster_LODs(camera);
+
 	// release the visibility table
 	REF_PTR_RELEASE(pvs);
 }
@@ -1250,6 +1256,7 @@ void PhysicsSceneClass::Post_Render_Processing(void)
 	VisibleDynamicObjectList.Reset_List();
 	VisibleStaticObjectList.Reset_List();
 	VisibleWSMeshList.Reset_List();
+	ShadowCasterObjectList.Reset_List();
 	
 
 	// Update statistics
@@ -1349,12 +1356,8 @@ void PhysicsSceneClass::Collect_Shadow_Caster_Objects(void)
 				continue;
 			}
 
-			if (obj->Is_World_Space_Mesh()) {
-				if (!VisibleWSMeshList.Contains(obj)) {
-					VisibleWSMeshList.Add(obj);
-				}
-			} else if (!VisibleStaticObjectList.Contains(obj)) {
-				VisibleStaticObjectList.Add(obj);
+			if (!VisibleWSMeshList.Contains(obj) && !VisibleStaticObjectList.Contains(obj)) {
+				ShadowCasterObjectList.Add(obj);
 			}
 		}
 
@@ -1365,10 +1368,42 @@ void PhysicsSceneClass::Collect_Shadow_Caster_Objects(void)
 			  obj = DynamicCullingSystem->Get_Next_Collected_Object(obj))
 		{
 			if (Should_Collect_Shadow_Caster(obj) && !VisibleDynamicObjectList.Contains(obj)) {
-				VisibleDynamicObjectList.Add(obj);
+				ShadowCasterObjectList.Add(obj);
 			}
 		}
 	}
+}
+
+void PhysicsSceneClass::Optimize_Shadow_Caster_LODs(CameraClass & camera)
+{
+	// Preserve camera-based LOD selection, with separate static/dynamic budgets.
+	// Off-camera casters must not consume the visible objects' budgets or stamps.
+	for (int group = 0; group < 2; ++group) {
+		PredictiveLODOptimizerClass::Clear();
+		for (RefPhysListIterator it(&ShadowCasterObjectList); !it.Is_Done(); it.Next()) {
+			PhysClass *obj = it.Peek_Obj();
+			if ((obj->As_DynamicPhysClass() != NULL) == (group == 0)) {
+				obj->Peek_Model()->Prepare_LOD(camera);
+			}
+		}
+		PredictiveLODOptimizerClass::Optimize_LODs(group == 0 ? DynamicPolyBudget : StaticPolyBudget);
+	}
+}
+
+void PhysicsSceneClass::Render_Shadow_Casters(CameraClass & camera)
+{
+	RenderInfoClass shadow_context(camera);
+	shadow_context.Push_Override_Flags(RenderInfoClass::RINFO_OVERRIDE_SHADOW_CAST_ONLY);
+	for (RefPhysListIterator it(&ShadowCasterObjectList); !it.Is_Done(); it.Next()) {
+		PhysClass *obj = it.Peek_Obj();
+		RenderEffectCollection effects(camera);
+		obj->Collect_Render_Effects(effects);
+		if (effects.Should_Render_Base_Pass()) {
+			obj->Render(shadow_context);
+		}
+		obj->Finalize_Render_Effects();
+	}
+	shadow_context.Pop_Override_Flags();
 }
 
 
@@ -1399,6 +1434,7 @@ void PhysicsSceneClass::Customized_Render(RenderInfoClass & rinfo)
 	** Render the normal models
 	*/
 	Render_Objects(rinfo,&VisibleWSMeshList,&VisibleStaticObjectList,&VisibleDynamicObjectList);
+	Render_Shadow_Casters(rinfo.Camera);
 	rinfo.light_environment = saved_light_environment;
 	rinfo.lighting_submission = saved_lighting_submission;
 

@@ -45,6 +45,7 @@
 #include "vertexbuffer.h"
 #include "indexbuffer.h"
 #include "bgfxrenderer.h"
+#include "shadowmap.h"
 #include "vertexformat.h"
 #include "dx8caps.h"
 #include "dx8rendererdebugger.h"
@@ -135,6 +136,19 @@ static bool Mesh_Is_Shadow_Only(MeshClass & mesh)
 	return shadow_model->Casts_Hidden_Shadow() && !shadow_model->Is_Not_Hidden_At_All();
 }
 
+static uint8_t Get_Mesh_Shadow_Cascade_Mask(MeshClass &mesh)
+{
+	const MeshModelClass *model = mesh.Peek_Model();
+	// Bind-pose bounds do not contain animated vertices, and billboard draws
+	// replace the mesh transform. Preserve all cascades for those paths.
+	if (model->Get_Flag(MeshGeometryClass::SKIN) ||
+		model->Get_Flag(MeshModelClass::ALIGNED) ||
+		model->Get_Flag(MeshModelClass::ORIENTED)) {
+		return ShadowMapManager::ALL_CASCADE_MASK;
+	}
+	return ShadowMapManager::Get_Cascade_Mask(mesh.Get_Bounding_Sphere());
+}
+
 /**
 ** PolyRenderTaskClass
 ** This is a record of a polyrendere that needs to be rendered
@@ -146,9 +160,10 @@ static bool Mesh_Is_Shadow_Only(MeshClass & mesh)
 class PolyRenderTaskClass : public AutoPoolClass<PolyRenderTaskClass, 256>
 {
 public:
-	PolyRenderTaskClass(DX8PolygonRendererClass * p_renderer,MeshClass * p_mesh) :
+	PolyRenderTaskClass(DX8PolygonRendererClass * p_renderer,MeshClass * p_mesh,bool shadow_only) :
 		Renderer(p_renderer),
 		Mesh(p_mesh),
+		ShadowOnly(shadow_only),
 		NextVisible(NULL)
 	{
 		WWASSERT(Renderer != NULL);
@@ -163,6 +178,7 @@ public:
 
 	DX8PolygonRendererClass *	Peek_Polygon_Renderer(void)							{ return Renderer; }
 	MeshClass *						Peek_Mesh(void)											{ return Mesh; }
+	bool							Is_Shadow_Only(void) const { return ShadowOnly; }
 
 	PolyRenderTaskClass *		Get_Next_Visible(void)									{ return NextVisible; }
 	void								Set_Next_Visible(PolyRenderTaskClass * prtc)		{ NextVisible = prtc; }
@@ -171,6 +187,7 @@ protected:
 
 	DX8PolygonRendererClass *	Renderer;
 	MeshClass *						Mesh;
+	bool							ShadowOnly;
 	PolyRenderTaskClass *		NextVisible;
 
 };
@@ -334,7 +351,7 @@ static bool Submit_Registered_Fixed_Function_Draw(
 	const ShaderClass & shader,
 	const MaterialClassification & classification,
 	bool receive_shadows,
-	bool cast_shadows,
+	uint8_t shadow_cascade_mask,
 	bool shadow_only,
 	const Matrix4 & world,
 	const Matrix4 & view,
@@ -365,7 +382,7 @@ static bool Submit_Registered_Fixed_Function_Draw(
 	submission.RenderState = render_state;
 	submission.Strip = strip;
 	submission.ReceiveShadows = receive_shadows;
-	submission.CastShadows = cast_shadows;
+	submission.ShadowCascadeMask = shadow_cascade_mask;
 	submission.ShadowOnly = shadow_only;
 	return WW3D::Submit_Fixed_Function_Draw(submission);
 }
@@ -493,9 +510,9 @@ DX8TextureCategoryClass::~DX8TextureCategoryClass()
 	REF_PTR_RELEASE(material);
 }
 
-void DX8TextureCategoryClass::Add_Render_Task(DX8PolygonRendererClass * p_renderer,MeshClass * p_mesh)
+void DX8TextureCategoryClass::Add_Render_Task(DX8PolygonRendererClass * p_renderer,MeshClass * p_mesh,bool shadow_only)
 {
-	PolyRenderTaskClass * new_prt = new PolyRenderTaskClass(p_renderer,p_mesh);
+	PolyRenderTaskClass * new_prt = new PolyRenderTaskClass(p_renderer,p_mesh,shadow_only);
 	new_prt->Set_Next_Visible(render_task_head);
 	render_task_head = new_prt;
 
@@ -1961,8 +1978,8 @@ void DX8TextureCategoryClass::Render(VertexBufferClass *vertex_buffer, IndexBuff
 	}
 
 	Matrix4 view_transform(true);
-	Matrix4 projection_transform(true);
 	DX8Wrapper::Get_Transform(D3DTS_VIEW, view_transform);
+	Matrix4 projection_transform(true);
 	DX8Wrapper::Get_Transform(D3DTS_PROJECTION, projection_transform);
 	WW3D::FixedFunctionStateDesc fixed_function_state;
 	WW3D::Capture_Current_Fixed_Function_State(fixed_function_state, Peek_Material());
@@ -2042,8 +2059,9 @@ void DX8TextureCategoryClass::Render(VertexBufferClass *vertex_buffer, IndexBuff
 				pass == 0 &&
 				owner_casts_shadows &&
 				!shadows_suppressed;
-			const bool shadow_only = Mesh_Is_Shadow_Only(*mesh);
-			if ((!!mesh->Peek_Model()->Get_Flag(MeshGeometryClass::SORT)) && WW3D::Is_Sorting_Enabled()) {
+			const bool shadow_only = prt->Is_Shadow_Only() || Mesh_Is_Shadow_Only(*mesh);
+			const uint8_t shadow_cascade_mask = cast_shadows ? Get_Mesh_Shadow_Cascade_Mask(*mesh) : 0;
+			if (!shadow_only && (!!mesh->Peek_Model()->Get_Flag(MeshGeometryClass::SORT)) && WW3D::Is_Sorting_Enabled()) {
 				WW3D::FixedFunctionSubmitDesc submission;
 				submission.VertexBuffer = active_vertex_buffer;
 				submission.VertexBufferOffset = static_cast<unsigned short>(active_vertex_buffer_offset);
@@ -2064,7 +2082,7 @@ void DX8TextureCategoryClass::Render(VertexBufferClass *vertex_buffer, IndexBuff
 				submission.Lighting = mesh->Get_Lighting_Submission();
 				submission.RenderState = &fixed_function_state;
 				submission.ReceiveShadows = receive_shadows;
-				submission.CastShadows = cast_shadows;
+				submission.ShadowCascadeMask = shadow_cascade_mask;
 				submission.ShadowOnly = shadow_only;
 				SortingRendererClass::Insert_Fixed_Function_Draw(
 					mesh->Get_Bounding_Sphere(),
@@ -2096,7 +2114,7 @@ void DX8TextureCategoryClass::Render(VertexBufferClass *vertex_buffer, IndexBuff
 					submission.RenderState = &fixed_function_state;
 					submission.Strip = renderer->Is_Strip();
 					submission.ReceiveShadows = receive_shadows;
-					submission.CastShadows = cast_shadows;
+					submission.ShadowCascadeMask = shadow_cascade_mask;
 					submission.ShadowOnly = shadow_only;
 					const bool submitted = WW3D::Submit_Fixed_Function_Draw(submission);
 					WWASSERT(submitted);
@@ -2361,14 +2379,14 @@ DX8FVFCategoryContainer * DX8MeshRendererClass::Find_Legacy_FVF_Category_Contain
 	return const_cast<DX8FVFCategoryContainer *>(texture_category->Get_Container());
 }
 
-bool DX8MeshRendererClass::Queue_Base_Passes(MeshClass * mesh)
+bool DX8MeshRendererClass::Queue_Base_Passes(MeshClass * mesh,bool shadow_only)
 {
 	if (mesh == NULL) {
 		return false;
 	}
 
 	if (mesh->Uses_Registered_Opaque_Render_Path() || Is_Modern_Rigid_Opaque_Eligible(mesh)) {
-		if (Queue_Registered_Opaque_Mesh(mesh)) {
+		if (Queue_Registered_Opaque_Mesh(mesh,shadow_only)) {
 			return true;
 		}
 	}
@@ -2378,8 +2396,11 @@ bool DX8MeshRendererClass::Queue_Base_Passes(MeshClass * mesh)
 	while (!it.Is_Done()) {
 		DX8PolygonRendererClass * polygon_renderer = it.Peek_Obj();
 		if (polygon_renderer != NULL && polygon_renderer->Get_Texture_Category() != NULL) {
-			polygon_renderer->Get_Texture_Category()->Add_Render_Task(polygon_renderer,mesh);
-			queued = true;
+			DX8TextureCategoryClass * category = polygon_renderer->Get_Texture_Category();
+			if (!shadow_only || category->Get_Pass() == 0) {
+				category->Add_Render_Task(polygon_renderer,mesh,shadow_only);
+				queued = true;
+			}
 		}
 		it.Next();
 	}
@@ -2450,7 +2471,7 @@ bool DX8MeshRendererClass::Queue_Skin(MeshClass * mesh)
 	return true;
 }
 
-bool DX8MeshRendererClass::Queue_Registered_Opaque_Mesh(MeshClass * mesh)
+bool DX8MeshRendererClass::Queue_Registered_Opaque_Mesh(MeshClass * mesh,bool shadow_only)
 {
 	RegisteredRigidMeshClass * registration = Find_Registered_Opaque_Mesh(mesh);
 	if (registration == NULL) {
@@ -2467,11 +2488,15 @@ bool DX8MeshRendererClass::Queue_Registered_Opaque_Mesh(MeshClass * mesh)
 
 	visible_registered_opaque_draws.reserve(visible_registered_opaque_draws.size() + draws.size());
 	for (std::vector<RegisteredRigidMeshDraw>::const_iterator it = draws.begin(); it != draws.end(); ++it) {
+		if (shadow_only && it->Pass != 0) {
+			continue;
+		}
 		mesh->Add_Ref();
 		RegisteredRigidVisibleDrawTask task;
 		task.Mesh = mesh;
 		task.Registration = registration;
 		task.Draw = &(*it);
+		task.ShadowOnly = shadow_only;
 		visible_registered_opaque_draws.push_back(task);
 	}
 
@@ -2851,6 +2876,7 @@ void DX8MeshRendererClass::Render_Registered_Opaque_Meshes(void)
 		if (draw.Pass != current_pass) {
 			current_pass = draw.Pass;
 			DX8Wrapper::Set_DX8_ZBias(current_pass > 15u ? 15 : static_cast<int>(current_pass));
+			DX8Wrapper::Get_Transform(D3DTS_PROJECTION, projection_transform);
 		}
 
 		TextureClass * applied_textures[MAX_TEXTURE_STAGES] = {};
@@ -2873,7 +2899,8 @@ void DX8MeshRendererClass::Render_Registered_Opaque_Meshes(void)
 			draw.Pass == 0 &&
 			owner_casts_shadows &&
 			!shadows_suppressed;
-		const bool shadow_only = Mesh_Is_Shadow_Only(*mesh);
+		const uint8_t shadow_cascade_mask = cast_shadows ? Get_Mesh_Shadow_Cascade_Mask(*mesh) : 0;
+		const bool shadow_only = it->ShadowOnly || Mesh_Is_Shadow_Only(*mesh);
 
 		WW3D::FixedFunctionStateDesc fixed_function_state;
 		WW3D::Capture_Current_Fixed_Function_State(fixed_function_state,draw.Material);
@@ -2893,7 +2920,7 @@ void DX8MeshRendererClass::Render_Registered_Opaque_Meshes(void)
 			draw.Shader,
 			draw.Classification,
 			receive_shadows,
-			cast_shadows,
+			shadow_cascade_mask,
 			shadow_only,
 			world_matrix,
 			view_transform,

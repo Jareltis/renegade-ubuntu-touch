@@ -959,6 +959,8 @@ protected:
 														RefPhysListClass * static_obj_list,
 														RefPhysListClass * static_ws_mesh_list	);
 	void							Collect_Shadow_Caster_Objects(void);
+	void							Optimize_Shadow_Caster_LODs(CameraClass & camera);
+	void							Render_Shadow_Casters(CameraClass & camera);
 	/*
 	** Internal Vis functions.  These are used to generate the VIS data.
 	*/
@@ -1019,6 +1021,7 @@ protected:
 	RefPhysListClass			VisibleStaticObjectList;
 	RefPhysListClass			VisibleWSMeshList;
 	RefPhysListClass			VisibleDynamicObjectList;
+	RefPhysListClass			ShadowCasterObjectList;
 	SimpleDynVecClass<WW3D::SubmitLightDesc> FrameLightingArray;
 	struct RenderEffectPhaseEntry
 	{

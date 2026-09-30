@@ -444,7 +444,7 @@ int BoxRenderObjClass::Get_Box_Display_Mask(void)
  *=============================================================================================*/
 void BoxRenderObjClass::render_box(RenderInfoClass & rinfo,const Vector3 & center,const Vector3 & extent)
 {
-	if (!IsInitted) return;
+	if (rinfo.Is_Shadow_Cast_Only() || !IsInitted) return;
 	if (DisplayMask & Get_Collision_Type()) {
 
 		static Vector3 verts[NUM_BOX_VERTS];

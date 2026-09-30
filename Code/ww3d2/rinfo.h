@@ -79,12 +79,18 @@ public:
 		RINFO_OVERRIDE_FORCE_TWO_SIDED			= 0x0001,	// Override mesh settings to force no backface culling
 		RINFO_OVERRIDE_FORCE_SORTING				= 0x0002,	// Override mesh settings to force sorting
 		RINFO_OVERRIDE_ADDITIONAL_PASSES_ONLY	= 0x0004,	// Do not render base passes (only additional passes)
-		RINFO_OVERRIDE_SHADOW_RENDERING			= 0x0008		// Hint: we are rendering a shadow
+		RINFO_OVERRIDE_SHADOW_RENDERING			= 0x0008,	// Hint: we are rendering a shadow
+		RINFO_OVERRIDE_SHADOW_CAST_ONLY			= 0x0010		// Queue only shadow-map caster draws
 	};
 
 	void								Push_Override_Flags(RINFO_OVERRIDE_FLAGS flg);	// Saves current override flags on stack and installs a new one
 	void								Pop_Override_Flags(void);								// Restores previous override flags from stack
 	RINFO_OVERRIDE_FLAGS &		Current_Override_Flags(void);							// Access to current override flags
+
+	bool Is_Shadow_Cast_Only(void) const
+	{
+		return (OverrideFlag[OverrideFlagLevel] & RINFO_OVERRIDE_SHADOW_CAST_ONLY) != 0;
+	}
 
 	CameraClass &					Camera;
 

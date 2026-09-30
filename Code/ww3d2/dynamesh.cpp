@@ -310,7 +310,6 @@ void DynamicMeshModel::Render(RenderInfoClass &, const Matrix3D &world)
 			submission.ProjectionTransform = projection;
 			submission.RenderState = &fixed_function_state;
 			submission.ReceiveShadows = shader.Get_Dst_Blend_Func() == ShaderClass::DSTBLEND_ZERO;
-			submission.CastShadows = false;
 
 			if (buffer_type == BUFFER_TYPE_DYNAMIC_SORTING) {
 				SortingRendererClass::Insert_Fixed_Function_Draw(sphere, submission);
@@ -465,7 +464,7 @@ void DynamicMeshModel::Initialize_Material_Array(int pass, VertexMaterialClass *
 
 void DynamicMeshClass::Render(RenderInfoClass & rinfo)
 {
-	if (Is_Not_Hidden_At_All() == false && !Casts_Hidden_Shadow()) {
+	if (rinfo.Is_Shadow_Cast_Only() || (Is_Not_Hidden_At_All() == false && !Casts_Hidden_Shadow())) {
 		return;
 	}
 

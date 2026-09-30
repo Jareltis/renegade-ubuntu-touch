@@ -52,7 +52,7 @@ enum class MeshShaderProgram : std::uint8_t
 struct MaterialClassification {
     MeshShaderProgram program;
     float frag_config[4];       // stage0ColorOp, stage1ColorOp, alphaTestRef, stage0AlphaOp
-    float frag_config2[4];      // stage1AlphaOp, fogMode, 0, 0
+    float frag_config2[4];      // stage1AlphaOp, fogMode, invertedAlphaTest, 0
     float lit_config[4];        // lightingMode(0/1/2), diffuseSource, ambientSource, emissiveSource
     float material_ambient[4];
     float material_diffuse[4];  // .a = opacity
@@ -87,18 +87,16 @@ public:
     static void End_Frame();
     static void Set_Viewport(uint32_t x, uint32_t y, uint32_t width, uint32_t height);
     static void Set_Camera(const Matrix3D &view, const Matrix4 &projection);
-    static uint16_t Get_View_Id(const Matrix4 &view, const Matrix4 &projection);
+    static uint16_t Get_View_Id(const Matrix4 &view, const Matrix4 &projection, bool preserve_order);
     static TextureClass *Create_Render_Target_Texture(uint32_t width, uint32_t height, WW3DFormat format);
     static bool Set_Render_Target(TextureClass &texture);
     static void Reset_Render_Target();
     static bool Has_Render_Target();
-    static void Prepare_Overlay_View();
     static void Get_Render_Target_Resolution(int &width, int &height, int &bits, bool &windowed);
     static void Get_Device_Resolution(int &width, int &height, int &bits, bool &windowed);
     static const bgfx::VertexLayout &Get_Fixed_Function_Layout();
     static const bgfx::VertexLayout &Get_Overlay_Layout();
     static uint16_t Get_Main_View_Id();
-    static uint16_t Get_Overlay_View_Id();
     static const Matrix4 &Get_Current_View_Matrix();
     static const Matrix4 &Get_Current_Projection_Matrix();
     static bgfx::TextureHandle Get_White_Texture();
@@ -170,7 +168,7 @@ public:
         const VertexMaterialClass *material,
         const MaterialClassification &classification,
         bool receive_shadows,
-        bool cast_shadows,
+        uint8_t shadow_cascade_mask,
         bool shadow_only,
         const Matrix4 &world,
         const Matrix4 &view,
@@ -200,6 +198,10 @@ public:
     static void Apply_Bump_Env_Uniforms(
         const MaterialClassification &classification,
         const WW3D::FixedFunctionStateDesc *render_state = nullptr);
+    static void Apply_Cutout_Shadow_Material(
+        const MaterialClassification &classification,
+        const WW3D::FixedFunctionStateDesc *render_state,
+        const Matrix4 &main_model_view);
 
 private:
     static bool Init_Render_Resources();
@@ -208,6 +210,7 @@ private:
     static bool Query_Drawable_Size(void *window_handle, uint32_t &width, uint32_t &height);
     static void Apply_Clear(bool clear_color, bool clear_depth, float red, float green, float blue);
     static void Apply_Reset_State();
+    static void Apply_Bump_Env_Matrix(const WW3D::FixedFunctionStateDesc *render_state);
     static bgfx::ShaderHandle Load_Shader(const char *shader_name);
 
     static bool IsInitted;
@@ -255,6 +258,7 @@ private:
     static bgfx::UniformHandle MeshTexTransformFlagsUniform;
     static bgfx::UniformHandle MeshTexTransform0Uniform;
     static bgfx::UniformHandle MeshTexTransform1Uniform;
+    static bgfx::UniformHandle ShadowMaterialModelViewUniform;
     static bgfx::UniformHandle MeshSkinPaletteUniform;
     static bgfx::UniformHandle MeshSkinPaletteInfoUniform;
 

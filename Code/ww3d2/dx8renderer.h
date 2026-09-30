@@ -99,7 +99,7 @@ public:
 	DX8TextureCategoryClass(DX8FVFCategoryContainer* container,TextureClass** textures, ShaderClass shd, VertexMaterialClass* mat,int pass);
 	~DX8TextureCategoryClass();
 
-	void									Add_Render_Task(DX8PolygonRendererClass * p_renderer,MeshClass * p_mesh);
+	void									Add_Render_Task(DX8PolygonRendererClass * p_renderer,MeshClass * p_mesh,bool shadow_only);
 
 	void									Render(VertexBufferClass *vertex_buffer = NULL, IndexBufferClass *index_buffer = NULL);
 	bool									Render_Mesh(MeshClass * mesh, VertexBufferClass *vertex_buffer = NULL, IndexBufferClass *index_buffer = NULL);
@@ -112,6 +112,7 @@ public:
 	const VertexMaterialClass *	Peek_Material() const { return material; }	
 	ShaderClass							Get_Shader() { return shader; }
 	ShaderClass							Get_Shader() const { return shader; }
+	int									Get_Pass() const { return pass; }
 
 	DX8PolygonRendererList&			Get_Polygon_Renderer_List() { return PolygonRendererList; }
 
@@ -367,6 +368,7 @@ struct RegisteredRigidVisibleDrawTask
 	MeshClass *								Mesh;
 	RegisteredRigidMeshClass *			Registration;
 	const RegisteredRigidMeshDraw *	Draw;
+	bool									ShadowOnly;
 };
 
 
@@ -397,11 +399,11 @@ public:
 	void						Register_Mesh_Type(MeshClass* mesh);
 	void						Unregister_Mesh_Type(MeshClass* mesh);
 	bool						Is_Mesh_Registered(const MeshClass * mesh) const;
-	bool						Queue_Base_Passes(MeshClass * mesh);
+	bool						Queue_Base_Passes(MeshClass * mesh,bool shadow_only);
 	bool						Queue_Material_Pass(MaterialPassClass * pass,MeshClass * mesh,bool delayed);
 	bool						Render_Material_Passes(MeshClass * mesh,MaterialPassClass * const * passes,int pass_count);
 	bool						Queue_Skin(MeshClass * mesh);
-	bool						Queue_Registered_Opaque_Mesh(MeshClass * mesh);
+	bool						Queue_Registered_Opaque_Mesh(MeshClass * mesh,bool shadow_only);
 	bool						Render_Registered_Material_Passes(MeshClass * mesh,MaterialPassClass * const * passes,int pass_count);
 	
 	void						Set_Camera(CameraClass* cam) { camera=cam; }

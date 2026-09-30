@@ -897,6 +897,9 @@ RenderObjClass* DazzleRenderObjClass::Clone(void) const
 void DazzleRenderObjClass::Render(RenderInfoClass & rinfo)
 {
 	WWPROFILE("Dazzle::Render");
+	if (rinfo.Is_Shadow_Cast_Only()) {
+		return;
+	}
 
 	if (	Is_Not_Hidden_At_All() &&
 			_dazzle_rendering_enabled &&

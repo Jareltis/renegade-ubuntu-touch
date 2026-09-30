@@ -45,6 +45,8 @@ bgfx::TextureHandle ShadowMapManager::ShadowAtlasTexture = BGFX_INVALID_HANDLE;
 bgfx::FrameBufferHandle ShadowMapManager::ShadowAtlasFramebuffer = BGFX_INVALID_HANDLE;
 bgfx::ProgramHandle ShadowMapManager::ShadowProgram = BGFX_INVALID_HANDLE;
 bgfx::ProgramHandle ShadowMapManager::ShadowSkinProgram = BGFX_INVALID_HANDLE;
+bgfx::ProgramHandle ShadowMapManager::ShadowCutoutProgram = BGFX_INVALID_HANDLE;
+bgfx::ProgramHandle ShadowMapManager::ShadowSkinCutoutProgram = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle ShadowMapManager::ShadowMapSampler = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle ShadowMapManager::ShadowLightViewProjUniform = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle ShadowMapManager::ShadowCascadeSplitsUniform = BGFX_INVALID_HANDLE;
@@ -167,7 +169,8 @@ bool ShadowMapManager::Init(int cascade_size)
         return true;
     }
 
-    CascadeSize = cascade_size;
+    const bgfx::Caps *caps = bgfx::getCaps();
+    CascadeSize = std::min(cascade_size, static_cast<int>(caps->limits.maxTextureSize) / NUM_CASCADES);
 
     // Find a suitable depth format
     bgfx::TextureFormat::Enum depth_format = Find_Shadow_Depth_Format();
@@ -216,6 +219,8 @@ bool ShadowMapManager::Init(int cascade_size)
     // Load shadow depth shader
     ShadowProgram = BgfxRenderer::Load_Program("vs_shadow", "fs_shadow");
     ShadowSkinProgram = BgfxRenderer::Load_Program("vs_shadow_skin", "fs_shadow");
+    ShadowCutoutProgram = BgfxRenderer::Load_Program("vs_shadow_cutout", "fs_shadow_cutout");
+    ShadowSkinCutoutProgram = BgfxRenderer::Load_Program("vs_shadow_cutout_skin", "fs_shadow_cutout");
     if (!bgfx::isValid(ShadowProgram)) {
         WWDEBUG_SAY(("ShadowMapManager: Failed to load shadow shader program\n"));
         Shutdown();
@@ -223,6 +228,11 @@ bool ShadowMapManager::Init(int cascade_size)
     }
     if (!bgfx::isValid(ShadowSkinProgram)) {
         WWDEBUG_SAY(("ShadowMapManager: Failed to load skinned shadow shader program\n"));
+        Shutdown();
+        return false;
+    }
+    if (!bgfx::isValid(ShadowCutoutProgram) || !bgfx::isValid(ShadowSkinCutoutProgram)) {
+        WWDEBUG_SAY(("ShadowMapManager: Failed to load cutout shadow shader programs\n"));
         Shutdown();
         return false;
     }
@@ -248,6 +258,14 @@ void ShadowMapManager::Shutdown()
     if (bgfx::isValid(ShadowSkinProgram)) {
         bgfx::destroy(ShadowSkinProgram);
         ShadowSkinProgram = BGFX_INVALID_HANDLE;
+    }
+    if (bgfx::isValid(ShadowCutoutProgram)) {
+        bgfx::destroy(ShadowCutoutProgram);
+        ShadowCutoutProgram = BGFX_INVALID_HANDLE;
+    }
+    if (bgfx::isValid(ShadowSkinCutoutProgram)) {
+        bgfx::destroy(ShadowSkinCutoutProgram);
+        ShadowSkinCutoutProgram = BGFX_INVALID_HANDLE;
     }
 
     destroy_uniform(ShadowConfigUniform);
@@ -472,12 +490,13 @@ bool ShadowMapManager::Get_Cascade_Cull_Box(int cascade, OBBoxClass *set_box)
     return true;
 }
 
-bool ShadowMapManager::Intersects_Shadow_Cascades(const SphereClass &sphere)
+uint8_t ShadowMapManager::Get_Cascade_Mask(const SphereClass &sphere)
 {
     if (!Is_Enabled()) {
-        return false;
+        return 0;
     }
 
+    uint8_t cascade_mask = 0;
     for (int cascade = 0; cascade < NUM_CASCADES; ++cascade) {
         if (!CascadeCullBoxValid[cascade]) {
             continue;
@@ -496,11 +515,11 @@ bool ShadowMapManager::Intersects_Shadow_Cascades(const SphereClass &sphere)
         if (std::fabs(local_x) <= box.Extent.X + sphere.Radius &&
             std::fabs(local_y) <= box.Extent.Y + sphere.Radius &&
             std::fabs(local_z) <= box.Extent.Z + sphere.Radius) {
-            return true;
+            cascade_mask |= 1u << cascade;
         }
     }
 
-    return false;
+    return cascade_mask;
 }
 
 void ShadowMapManager::Setup_Shadow_Views()
@@ -513,6 +532,12 @@ void ShadowMapManager::Setup_Shadow_Views()
         uint16_t view_id = static_cast<uint16_t>(cascade); // Views 0-2 for shadow cascades
         ShadowViewIds[cascade] = view_id;
 
+        static const char *const cascade_names[NUM_CASCADES] = {
+            "Shadow Cascade 0",
+            "Shadow Cascade 1",
+            "Shadow Cascade 2"};
+        bgfx::setViewName(view_id, cascade_names[cascade]);
+
         bgfx::setViewFrameBuffer(view_id, ShadowAtlasFramebuffer);
         bgfx::setViewRect(view_id,
                           static_cast<uint16_t>(cascade * CascadeSize), 0,
@@ -520,7 +545,7 @@ void ShadowMapManager::Setup_Shadow_Views()
                           static_cast<uint16_t>(CascadeSize));
 
         bgfx::setViewClear(view_id, BGFX_CLEAR_DEPTH, 0, 1.0f, 0);
-        bgfx::setViewMode(view_id, bgfx::ViewMode::Sequential);
+        bgfx::setViewMode(view_id, bgfx::ViewMode::Default);
 
         // Touch the view to ensure it's processed even if no geometry is submitted
         bgfx::touch(view_id);
@@ -608,6 +633,7 @@ void ShadowMapManager::Bind_Shadow_Uniforms(bool receive_shadows)
 }
 
 void ShadowMapManager::Submit_Shadow_Draws(
+    uint8_t cascade_mask,
     const VertexBufferClass &vertex_buffer,
     unsigned vertex_buffer_offset,
     unsigned index_base_offset,
@@ -619,14 +645,18 @@ void ShadowMapManager::Submit_Shadow_Draws(
     uint32_t submitted_index_count,
     bool use_direct_vertex_buffer,
     bool use_direct_index_buffer,
-    const bgfx::TransientVertexBuffer *transient_vb,
-    const bgfx::TransientIndexBuffer *transient_ib,
+    bgfx::DynamicVertexBufferHandle stream_vb,
+    uint32_t stream_first_vertex,
+    bgfx::DynamicIndexBufferHandle stream_ib,
+    uint32_t stream_first_index,
     const Matrix4 &world,
+    const Matrix4 &view,
     bgfx::TextureHandle stage0_texture,
     uint32_t stage0_flags,
     bgfx::TextureHandle stage1_texture,
     uint32_t stage1_flags,
-    bool alpha_test_enabled,
+    const MaterialClassification &classification,
+    const WW3D::FixedFunctionStateDesc *render_state,
     unsigned cull_mode)
 {
     if (!Is_Enabled()) {
@@ -636,6 +666,14 @@ void ShadowMapManager::Submit_Shadow_Draws(
     const Matrix4 world_transform = world.Transpose();
     uint64_t shadow_state = BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS | BGFX_STATE_MSAA;
     const bool skinned = BgfxRenderer::Is_Skinned_Vertex_Format(vertex_buffer.Vertex_Format_Info().Get_Vertex_Format());
+    const bool alpha_test_enabled = classification.frag_config[2] >= 0.0f;
+    Matrix4 main_model_view;
+    if (alpha_test_enabled) {
+        main_model_view = (view * world).Transpose();
+    }
+    const bgfx::ProgramHandle program = alpha_test_enabled
+        ? (skinned ? ShadowSkinCutoutProgram : ShadowCutoutProgram)
+        : (skinned ? ShadowSkinProgram : ShadowProgram);
     if (cull_mode == D3DCULL_CW) {
         shadow_state |= BGFX_STATE_CULL_CW;
     } else if (cull_mode == D3DCULL_CCW) {
@@ -643,6 +681,9 @@ void ShadowMapManager::Submit_Shadow_Draws(
     }
 
     for (int cascade = 0; cascade < NUM_CASCADES; ++cascade) {
+        if ((cascade_mask & (1u << cascade)) == 0) {
+            continue;
+        }
         bgfx::setTransform(&world_transform[0][0]);
 
         // Re-bind vertex buffer
@@ -660,7 +701,7 @@ void ShadowMapManager::Submit_Shadow_Draws(
                 start_vertex,
                 vertex_count);
         } else {
-            bgfx::setVertexBuffer(0, transient_vb);
+            bgfx::setVertexBuffer(0, stream_vb, stream_first_vertex, vertex_count);
         }
 
         // Re-bind index buffer
@@ -672,18 +713,19 @@ void ShadowMapManager::Submit_Shadow_Draws(
                 index_buffer_offset + start_index,
                 submitted_index_count);
         } else {
-            bgfx::setIndexBuffer(transient_ib);
+            bgfx::setIndexBuffer(stream_ib, stream_first_index, submitted_index_count);
         }
 
         if (alpha_test_enabled) {
             bgfx::setTexture(0, BgfxRenderer::Get_Texture0_Uniform(), stage0_texture, stage0_flags);
             bgfx::setTexture(1, BgfxRenderer::Get_Texture1_Uniform(), stage1_texture, stage1_flags);
+            BgfxRenderer::Apply_Cutout_Shadow_Material(classification, render_state, main_model_view);
         }
         if (skinned && !BgfxRenderer::Apply_Current_Skinning_Binding()) {
             return;
         }
 
         bgfx::setState(shadow_state);
-        bgfx::submit(ShadowViewIds[cascade], skinned ? ShadowSkinProgram : ShadowProgram);
+        bgfx::submit(ShadowViewIds[cascade], program);
     }
 }

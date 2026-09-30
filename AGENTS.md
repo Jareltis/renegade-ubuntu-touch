@@ -15,11 +15,12 @@ Executables willl run continuously until the user closes them, so you need to us
 ## Building the project
 
 Use `cmake --build -j20` to build the project.
-The build should alway be Debug mode with ASAN and UBSAN enabled, to catch any memory errors and undefined behavior during development.
+Native builds should always be Debug mode with ASAN and UBSAN enabled, to catch any memory errors and undefined behavior during development.
+For Emscripten, always use `RelWithDebInfo` (release optimization with debug symbols), with no sanitizers; `Debug` is too slow in the browser. ASAN and UBSAN are native-only.
 
 ## General guidelines
 
-- use asan and ubsan to catch memory errors and undefined behavior during development
+- use asan and ubsan in native builds to catch memory errors and undefined behavior during development
 - do not stub any functionality, if you port a part of the codebase, make sure the port is **COMPLETE** and fully functional, even if it's not perfect or optimized. we want to have a working port as soon as possible, and then we can improve it later.
 - keep the original code structure and organization as much as possible, do not move files around or change the directory structure, just port the code in place.
 - do not modify game code, only the updates to modern integration (like sound, render, input). we want to preserve functionality as much as possible, and not introduce new bugs or changes to the original game logic.

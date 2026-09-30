@@ -23,6 +23,7 @@
 #include "matpass.h"
 #include "renegadeterrainpatch.h"
 #include "rinfo.h"
+#include "shadowmap.h"
 #include "texture.h"
 #include "vertexbuffer.h"
 #include "vertmaterial.h"
@@ -222,7 +223,7 @@ bool TerrainRenderBatchManagerClass::Submit_Draw_Task(const QueuedDrawTask &task
 	submission.Lighting = task.Lighting;
 	submission.RenderState = &task.RenderState;
 	submission.ReceiveShadows = range.ReceiveShadows;
-	submission.CastShadows = range.CastShadows;
+	submission.ShadowCascadeMask = range.CastShadows ? ShadowMapManager::ALL_CASCADE_MASK : 0;
 
 	const bool submitted = WW3D::Submit_Fixed_Function_Draw(submission);
 	WWASSERT(submitted);
@@ -269,7 +270,7 @@ bool TerrainRenderBatchManagerClass::Submit_Draw(
 	submission.Lighting = rinfo.lighting_submission;
 	submission.RenderState = &render_state;
 	submission.ReceiveShadows = receive_shadows;
-	submission.CastShadows = range.CastShadows;
+	submission.ShadowCascadeMask = range.CastShadows ? ShadowMapManager::ALL_CASCADE_MASK : 0;
 
 	const bool submitted = WW3D::Submit_Fixed_Function_Draw(submission);
 	WWASSERT(submitted);

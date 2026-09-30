@@ -314,7 +314,8 @@ RenegadeTerrainPatchClass::Free_Grid (void)
 void
 RenegadeTerrainPatchClass::Render (RenderInfoClass &rinfo)
 {
-	if ((rinfo.Current_Override_Flags() & RenderInfoClass::RINFO_OVERRIDE_ADDITIONAL_PASSES_ONLY) == 0) {
+	if (!rinfo.Is_Shadow_Cast_Only() &&
+		(rinfo.Current_Override_Flags() & RenderInfoClass::RINFO_OVERRIDE_ADDITIONAL_PASSES_ONLY) == 0) {
 		TerrainRenderBatchManagerClass::Render_Immediate_Patch(this, rinfo);
 	}
 

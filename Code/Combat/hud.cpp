@@ -2869,6 +2869,13 @@ static void HUD_On_Screen_Resolution_Changed( void )
 	CachedHUDLayoutRect = layout_rect;
 	StyleMgrClass::Refresh_Fonts();
 	FontCharsClass *ingame_font = StyleMgrClass::Peek_Font( StyleMgrClass::FONT_INGAME_TXT );
+	if (TargetNameRenderer != NULL) {
+		TargetNameRenderer->Set_Font( ingame_font );
+		TargetNameString = "";
+	}
+	if (InfoDebugRenderer != NULL) {
+		InfoDebugRenderer->Set_Font( ingame_font );
+	}
 	if (PowerupTextRenderer != NULL) {
 		PowerupTextRenderer->Set_Font( ingame_font );
 	}

@@ -281,7 +281,8 @@ void DX8Wrapper::Release_Render_State()
 
 static DX8Caps *Ensure_Caps()
 {
-	if (g_bgfx_caps == nullptr) {
+    if (g_bgfx_caps == nullptr) {
+		const bgfx::Caps *bgfx_caps = bgfx::getCaps();
 		D3DCAPS8 caps = {};
 		caps.AdapterOrdinal = 0;
 		caps.DeviceType = D3DDEVTYPE_HAL;
@@ -300,8 +301,8 @@ static DX8Caps *Ensure_Caps()
 			D3DTEXOPCAPS_BUMPENVMAPLUMINANCE |
 			D3DTEXOPCAPS_DOTPRODUCT3 |
 			D3DTEXOPCAPS_SUBTRACT;
-		caps.MaxTextureWidth = 16384;
-		caps.MaxTextureHeight = 16384;
+		caps.MaxTextureWidth = bgfx_caps->limits.maxTextureSize;
+		caps.MaxTextureHeight = bgfx_caps->limits.maxTextureSize;
 		caps.MaxSimultaneousTextures = 2;
 
 		D3DADAPTER_IDENTIFIER8 adapter = {};
@@ -774,6 +775,12 @@ bool DX8Wrapper::Init(void *hwnd, bool lite)
 		return false;
 	}
 
+	// Device enumeration can request the compatibility caps before bgfx is
+	// initialized. Rebuild them now so the live backend is authoritative.
+	delete g_bgfx_caps;
+	g_bgfx_caps = nullptr;
+	CurrentCaps = nullptr;
+
 	Get_Device_Resolution(ResolutionWidth, ResolutionHeight, BitDepth, IsWindowed);
 	Do_Onetime_Device_Dependent_Inits();
 	return true;
@@ -782,6 +789,9 @@ bool DX8Wrapper::Init(void *hwnd, bool lite)
 void DX8Wrapper::Shutdown(void)
 {
 	Do_Onetime_Device_Dependent_Shutdowns();
+	delete g_bgfx_caps;
+	g_bgfx_caps = nullptr;
+	CurrentCaps = nullptr;
 	BgfxRenderer::Shutdown();
 	IsInitted = false;
 	Hwnd = nullptr;

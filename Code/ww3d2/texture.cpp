@@ -102,54 +102,32 @@ static int Calculate_Texture_Memory_Usage(const TextureClass* texture,int red_fa
 	return size;
 }
 
-static unsigned Clamp_Mip_Dimension(unsigned value, bool compressed)
+static unsigned Clamp_Mip_Dimension(unsigned value)
 {
-	unsigned min_value = compressed ? 4U : 1U;
-	if (value < min_value) {
-		return min_value;
-	}
-	return value;
+	return MAX(value, 1U);
 }
 
-static bool Is_Compressed_Format(WW3DFormat format)
-{
-	switch (format) {
-	case WW3D_FORMAT_DXT1:
-	case WW3D_FORMAT_DXT2:
-	case WW3D_FORMAT_DXT3:
-	case WW3D_FORMAT_DXT4:
-	case WW3D_FORMAT_DXT5:
-		return true;
-	default:
-		return false;
-	}
-}
-
-static unsigned Get_Full_Mip_Count(unsigned width, unsigned height, bool compressed)
+static unsigned Get_Full_Mip_Count(unsigned width, unsigned height)
 {
 	unsigned count = 1;
-	const unsigned min_dimension = compressed ? 4U : 1U;
-	while (width > min_dimension || height > min_dimension) {
-		width >>= 1;
-		height >>= 1;
-		if (width < min_dimension) {
-			width = min_dimension;
-		}
-		if (height < min_dimension) {
-			height = min_dimension;
-		}
+	while (width > 1U || height > 1U) {
+		width = Clamp_Mip_Dimension(width >> 1);
+		height = Clamp_Mip_Dimension(height >> 1);
 		++count;
 	}
 	return count;
 }
 
-static unsigned Get_Requested_Mip_Count(unsigned width, unsigned height, WW3DFormat format, TextureClass::MipCountType mip_level_count)
+static unsigned Get_Requested_Mip_Count(unsigned width, unsigned height, TextureClass::MipCountType mip_level_count)
 {
+	const unsigned full_mip_count = std::min<unsigned>(
+		Get_Full_Mip_Count(width, height),
+		TextureClass::MIP_LEVELS_MAX);
 	if (mip_level_count != TextureClass::MIP_LEVELS_ALL) {
-		return std::min<unsigned>(mip_level_count, TextureClass::MIP_LEVELS_MAX);
+		return std::min<unsigned>(mip_level_count, full_mip_count);
 	}
 
-	return std::min<unsigned>(Get_Full_Mip_Count(width, height, Is_Compressed_Format(format)), TextureClass::MIP_LEVELS_MAX);
+	return full_mip_count;
 }
 
 static unsigned Clamp_Texture_Stage(unsigned stage)
@@ -273,15 +251,14 @@ TextureClass::TextureClass(unsigned width, unsigned height, WW3DFormat format, M
 		break;
 	}
 	if (!rendertarget) {
-		const bool compressed = Is_Compressed_Format(format);
-		const unsigned level_count = Get_Requested_Mip_Count(width, height, format, mip_level_count);
-		unsigned mip_width = Clamp_Mip_Dimension(width, compressed);
-		unsigned mip_height = Clamp_Mip_Dimension(height, compressed);
+		const unsigned level_count = Get_Requested_Mip_Count(width, height, mip_level_count);
+		unsigned mip_width = Clamp_Mip_Dimension(width);
+		unsigned mip_height = Clamp_Mip_Dimension(height);
 		SurfaceLevels.reserve(level_count);
 		for (unsigned i = 0; i < level_count; ++i) {
 			SurfaceLevels.push_back(new SurfaceClass(mip_width, mip_height, format));
-			mip_width = Clamp_Mip_Dimension(MAX(mip_width >> 1, 1U), compressed);
-			mip_height = Clamp_Mip_Dimension(MAX(mip_height >> 1, 1U), compressed);
+			mip_width = Clamp_Mip_Dimension(mip_width >> 1);
+			mip_height = Clamp_Mip_Dimension(mip_height >> 1);
 		}
 	}
 	if (pool==POOL_DEFAULT)
@@ -594,6 +571,8 @@ bool TextureClass::Is_Missing_Texture()
 
 bgfx::TextureHandle TextureClass::Get_Bgfx_Texture()
 {
+	LastAccessed=WW3D::Get_Sync_Time();
+
 	if (bgfx::isValid(BgfxTexture)) {
 		return BgfxTexture;
 	}
@@ -606,7 +585,6 @@ bgfx::TextureHandle TextureClass::Get_Bgfx_Texture()
 		return BGFX_INVALID_HANDLE;
 	}
 
-	LastAccessed=WW3D::Get_Sync_Time();
 	BgfxTexture = BgfxRenderer::Create_Texture(*this);
 	return BgfxTexture;
 }

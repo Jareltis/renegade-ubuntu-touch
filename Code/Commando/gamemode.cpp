@@ -315,10 +315,13 @@ void	GameModeManager::Render( void )
 			COMBAT_SCENE->Post_Render_Processing();
 		}
 
+		// SDL's browser frame callback yields when it returns; no extra timer is needed.
+#ifndef __EMSCRIPTEN__
 		{
 			WWPROFILE( "Switch_Thread" );
 			ThreadClass::Switch_Thread(); // This is important when working with multiple threads!
 		}
+#endif
 
 		if (_HiddenFrameCount) {
 			_HiddenFrameCount--;

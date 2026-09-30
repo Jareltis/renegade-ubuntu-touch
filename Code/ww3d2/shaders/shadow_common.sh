@@ -14,12 +14,6 @@ uniform highp vec4 u_shadowCascadeSplits;
 // u_shadowCascadeTexelSize.w   = normal bias in texels
 uniform highp vec4 u_shadowCascadeTexelSize;
 
-// u_shadowConfig.x = cascade texel size in Y (1.0 / cascade_size)
-// u_shadowConfig.y = explicit normalized depth bias
-// u_shadowConfig.z = shadow intensity (0..1, how dark shadows are)
-// u_shadowConfig.w = receiver enabled (0 or 1)
-uniform highp vec4 u_shadowConfig;
-
 // u_shadowLightDirection.xyz = normalized world-space direction from the
 // light toward receivers. Using this directly keeps the receiver bias
 // independent of backend depth conventions.

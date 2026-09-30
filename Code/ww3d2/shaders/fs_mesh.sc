@@ -77,17 +77,18 @@ void main()
 {
     vec4 current;
     float litMode = u_meshLitConfig.x;
+    float initialAlpha = ResolveMaterialAlpha(u_meshLitConfig, u_meshMaterialDiffuse.a, v_color0.a);
 
     if (litMode < 0.5) {
         // Unlit: vertex color passthrough
-        current = v_color0;
+        current = vec4(v_color0.rgb, initialAlpha);
     } else {
         vec4 diffuse = ResolveColorSource(u_meshLitConfig.y, u_meshMaterialDiffuse, v_color0);
         vec4 emissive = ResolveColorSource(u_meshLitConfig.w, u_meshMaterialEmissive, v_color0);
 
         if (litMode < 1.5) {
             // Lit, no normals: emissive only (D3D8 behavior)
-            current = vec4(clamp(emissive.rgb, vec3_splat(0.0), vec3_splat(1.0)), diffuse.a);
+            current = vec4(clamp(emissive.rgb, vec3_splat(0.0), vec3_splat(1.0)), initialAlpha);
         } else {
             // Full per-pixel lighting
             vec3 N = normalize(v_worldNormal);
@@ -129,24 +130,19 @@ void main()
                 }
             }
 
-            current = vec4(clamp(litColor, vec3_splat(0.0), vec3_splat(1.0)), diffuse.a);
+            current = vec4(clamp(litColor, vec3_splat(0.0), vec3_splat(1.0)), initialAlpha);
         }
     }
 
     float stage0Op = u_meshFragConfig.x;
-    vec4 tex0 = texture2D(s_texColor0, v_texcoord0);
-    vec2 stage1_uv = v_texcoord1;
+    vec4 tex0 = vec4_splat(1.0);
+    if (stage0Op > 0.5 || u_meshFragConfig.w > 0.5) {
+        tex0 = texture2D(s_texColor0, v_texcoord0);
+    }
+    vec2 stage1_uv = ResolveBumpTexcoord(stage0Op, v_texcoord1, tex0, u_meshBumpEnvMat);
 
     if (stage0Op > 8.5 && stage0Op < 10.5) {
         // BUMPENVMAP or BUMPENVMAPLUMINANCE
-        // Bump texture stores du/dv in RG (biased unsigned, decode to signed)
-        vec2 bump = tex0.rg * 2.0 - 1.0;
-        // Apply 2x2 bump env rotation/scale matrix
-        vec2 perturbation;
-        perturbation.x = bump.x * u_meshBumpEnvMat.x + bump.y * u_meshBumpEnvMat.y;
-        perturbation.y = bump.x * u_meshBumpEnvMat.z + bump.y * u_meshBumpEnvMat.w;
-        stage1_uv = v_texcoord1 + perturbation;
-
         if (stage0Op > 9.5) {
             // BUMPENVMAPLUMINANCE: modulate by luminance from alpha channel
             float lum = tex0.a * u_meshBumpEnvLum.x + u_meshBumpEnvLum.y;
@@ -161,12 +157,14 @@ void main()
         current = vec4(dp3, dp3, dp3, current.a);
     } else {
         // Standard stage 0 color op
-        current = vec4(
-            ApplyColorOp(stage0Op, current, tex0),
-            ApplyAlphaOp(u_meshFragConfig.w, current.a, tex0));
+        current.rgb = ApplyColorOp(stage0Op, current, tex0);
     }
+    current.a = ApplyStage0Alpha(stage0Op, u_meshFragConfig.w, current.a, tex0);
 
-    vec4 tex1 = texture2D(s_texColor1, stage1_uv);
+    vec4 tex1 = vec4_splat(1.0);
+    if (u_meshFragConfig.y > 0.5 || u_meshFragConfig2.x > 0.5) {
+        tex1 = texture2D(s_texColor1, stage1_uv);
+    }
 
     current = vec4(
         ApplyColorOp(u_meshFragConfig.y, current, tex1),
@@ -217,10 +215,8 @@ void main()
         ApplyFog(current.rgb, u_meshFragConfig2.y, v_fogFactor, u_meshFogColor.rgb);
     }
 
-    if (u_meshFragConfig.z >= 0.0) {
-        if (current.a < u_meshFragConfig.z) {
-            discard;
-        }
+    if (AlphaTestFails(current.a, u_meshFragConfig.z, u_meshFragConfig2.z)) {
+        discard;
     }
 
     gl_FragColor = current;

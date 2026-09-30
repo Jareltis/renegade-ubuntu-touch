@@ -50,7 +50,7 @@ function(_renegade_bgfx_get_platform_and_profiles shader_type out_platform out_p
                 message(FATAL_ERROR "shaderc: Emscripten compute shaders require BGFX_CONFIG_RENDERER_WEBGPU.")
             endif()
         else()
-            set(_profiles 100_es)
+            set(_profiles 300_es)
             if(BGFX_CONFIG_RENDERER_WEBGPU)
                 list(APPEND _profiles wgsl)
             endif()
@@ -80,7 +80,7 @@ function(_renegade_bgfx_get_platform_and_profiles shader_type out_platform out_p
         else()
             list(APPEND _profiles 120)
         endif()
-        list(APPEND _profiles s_5_0 s_6_0)
+        list(APPEND _profiles s_5_0)
     elseif(ORBIS)
         set(_platform orbis)
         set(_profiles spirv)
@@ -104,8 +104,14 @@ function(renegade_bgfx_compile_shaders)
     set(multiValueArgs SHADERS INCLUDE_DIRS DEFINES DEPENDS)
     cmake_parse_arguments(ARGS "${options}" "${oneValueArgs}" "${multiValueArgs}" "${ARGN}")
 
-    if(NOT TARGET bgfx::shaderc)
-        message(FATAL_ERROR "renegade_bgfx_compile_shaders requires the bgfx::shaderc target.")
+    if(CMAKE_CROSSCOMPILING)
+        set(_renegade_bgfx_shaderc_command "${RENEGADE_HOST_SHADERC}")
+        set(_renegade_bgfx_shaderc_dependency "${RENEGADE_HOST_SHADERC}")
+    elseif(TARGET bgfx::shaderc)
+        set(_renegade_bgfx_shaderc_command bgfx::shaderc)
+        set(_renegade_bgfx_shaderc_dependency bgfx::shaderc)
+    else()
+        message(FATAL_ERROR "renegade_bgfx_compile_shaders requires the bgfx::shaderc target for native builds.")
     endif()
 
     if(NOT ARGS_TYPE)
@@ -166,7 +172,7 @@ function(renegade_bgfx_compile_shaders)
                 OUTPUT "${_renegade_bgfx_output}"
                 BYPRODUCTS "${_renegade_bgfx_depfile}"
                 COMMAND ${CMAKE_COMMAND} -E make_directory "${ARGS_OUTPUT_DIR}/${_renegade_bgfx_profile_path_ext}"
-                COMMAND bgfx::shaderc
+                COMMAND ${_renegade_bgfx_shaderc_command}
                     --depends
                     -f "${_renegade_bgfx_shader_absolute}"
                     -o "${_renegade_bgfx_output}"
@@ -181,7 +187,7 @@ function(renegade_bgfx_compile_shaders)
                     ${_renegade_bgfx_include_args}
                     ${_renegade_bgfx_define_args}
                 MAIN_DEPENDENCY "${_renegade_bgfx_shader_absolute}"
-                DEPENDS "${ARGS_VARYING_DEF}" ${ARGS_DEPENDS}
+                DEPENDS "${ARGS_VARYING_DEF}" ${ARGS_DEPENDS} ${_renegade_bgfx_shaderc_dependency}
                 DEPFILE "${_renegade_bgfx_depfile}"
                 COMMAND_EXPAND_LISTS
                 VERBATIM

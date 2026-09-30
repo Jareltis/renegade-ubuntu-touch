@@ -790,6 +790,9 @@ int ParticleBufferClass::Get_Particle_Count(void) const
 void ParticleBufferClass::Render(RenderInfoClass & rinfo)
 {
 	WWPROFILE("ParticleBuffer::Render");	
+	if (rinfo.Is_Shadow_Cast_Only()) {
+		return;
+	}
 
 	unsigned int sort_level = SORT_LEVEL_NONE;
 

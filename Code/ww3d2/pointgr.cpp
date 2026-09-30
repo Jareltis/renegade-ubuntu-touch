@@ -724,6 +724,9 @@ int PointGroupClass::Get_Polygon_Count(void)
 static SimpleVecClass<unsigned long> remap;
 void PointGroupClass::Render(RenderInfoClass &rinfo)
 {
+	if (rinfo.Is_Shadow_Cast_Only()) {
+		return;
+	}
 	// NB: the winding for pointgroups is wrong, but we
 	// are disabling culling for particles anyway
 	Shader.Set_Cull_Mode(ShaderClass::CULL_MODE_DISABLE);

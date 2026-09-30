@@ -1,8 +1,6 @@
 .git
-build/
-build-em/
-build-emr/
-build-rel/
-build-win/
+build*/
+.cache/
+Renegade/
 temp/
 log.txt

@@ -254,7 +254,7 @@ RenderObjClass * Line3DClass::Clone(void) const
 
 void Line3DClass::Render(RenderInfoClass & rinfo)
 {
-	if (Is_Not_Hidden_At_All() == false) {
+	if (rinfo.Is_Shadow_Cast_Only() || Is_Not_Hidden_At_All() == false) {
 		return;
 	}
 

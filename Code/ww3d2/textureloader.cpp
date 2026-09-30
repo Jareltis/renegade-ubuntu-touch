@@ -293,19 +293,12 @@ static bool Is_Format_Compressed(WW3DFormat texture_format,bool allow_compressio
 	return compressed;
 }
 
-static unsigned Get_Full_Mip_Count(unsigned width, unsigned height, bool compressed)
+static unsigned Get_Full_Mip_Count(unsigned width, unsigned height)
 {
 	unsigned count = 1;
-	unsigned min_dimension = compressed ? 4U : 1U;
-	while (width > min_dimension || height > min_dimension) {
-		width >>= 1;
-		height >>= 1;
-		if (width < min_dimension) {
-			width = min_dimension;
-		}
-		if (height < min_dimension) {
-			height = min_dimension;
-		}
+	while (width > 1U || height > 1U) {
+		width = MAX(width >> 1, 1U);
+		height = MAX(height >> 1, 1U);
 		++count;
 	}
 	return count;
@@ -906,7 +899,7 @@ void TextureLoader::Load_Thumbnail(TextureClass *tc)
 	}
 
 	WW3DFormat dest_format = Get_Valid_Texture_Format(WW3D_FORMAT_A4R4G4B4,false);
-	unsigned level_count = Get_Full_Mip_Count(thumb->Get_Width(), thumb->Get_Height(), false);
+	unsigned level_count = Get_Full_Mip_Count(thumb->Get_Width(), thumb->Get_Height());
 	SurfaceClass *surfaces[TextureClass::MIP_LEVELS_MAX] = { 0 };
 	WWASSERT(level_count <= TextureClass::MIP_LEVELS_MAX);
 
@@ -1212,6 +1205,7 @@ void TextureLoadTaskClass::End_Load(void)
 
 	Unlock_Surfaces();
 	Apply(true);
+	Texture->Get_Bgfx_Texture();
 
 	State = STATE_LOAD_COMPLETE;
 }
@@ -1244,6 +1238,7 @@ void TextureLoadTaskClass::Apply_Missing_Texture(void)
 {
 	WWASSERT(TextureLoader::Is_DX8_Thread());
 	Texture->Apply_New_Surface(MissingTexture::_Create_Missing_Surface_Instance(), true);
+	Texture->Get_Bgfx_Texture();
 }
 
 
@@ -1434,7 +1429,10 @@ bool TextureLoadTaskClass::Begin_Uncompressed_Load(void)
 		Format = Get_Valid_Texture_Format(Format, false);
 	}
 
-	MipLevelCount = Texture->MipLevelCount ? Texture->MipLevelCount : Get_Full_Mip_Count(Width, Height, false);
+	const unsigned full_mip_count = Get_Full_Mip_Count(Width, Height);
+	MipLevelCount = Texture->MipLevelCount
+		? std::min<unsigned>(Texture->MipLevelCount, full_mip_count)
+		: full_mip_count;
 	unsigned mip_width = Width;
 	unsigned mip_height = Height;
 	for (unsigned i = 0; i < MipLevelCount; ++i) {

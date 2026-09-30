@@ -56,10 +56,11 @@ To build the public release build of Level Edit, modify the LevelEdit project se
 
 A multi-stage [Dockerfile](Dockerfile) is available for the web build.
 
-- `docker build --target engine -t renegade-web:engine .` builds the Emscripten engine bundle without shipping the game data. Provide the data tree at runtime by mounting it at `/usr/share/nginx/html/Renegade-assets`.
-- `docker build --target with-data -t renegade-web:with-data .` bakes the game data into a separate layer before the engine bundle so engine rebuilds keep that larger layer cached.
+- `docker buildx build --load --build-context game-data=/path/to/Renegade --target engine -t renegade-web:engine .` builds the Emscripten engine bundle without shipping the game data. Provide the data tree at runtime by mounting it at `/usr/share/nginx/html/Renegade-assets`.
+- `docker buildx build --load --build-context game-data=/path/to/Renegade --target with-data -t renegade-web:with-data .` bakes the game data into a separate layer before the engine bundle so engine rebuilds keep that larger layer cached. The data directory contains `Data/`, fonts, and the other original runtime files.
+- The image builds the pinned native bgfx shader compiler before cross-compiling the game in `RelWithDebInfo`, without sanitizers.
 - Optional HTTP basic auth is configured with `HTTP_BASIC_AUTH_USERNAME` and `HTTP_BASIC_AUTH_PASSWORD`. Set `HTTP_BASIC_AUTH_REALM` to override the browser prompt text.
-- Example Kubernetes deployment resources live under `k8s/ea-games/`, and `./dbuild.sh` mirrors the Red Alert flow by building the `with-data` image, pushing `thegitea.lousy.ddnss.org/lousy/renegade-web:latest`, and restarting the `renegade-web` deployment.
+- Example Kubernetes deployment resources live under `k8s/ea-games/`, and `./dbuild.sh [image-repository] [game-data-directory]` builds the `with-data` image, pushes it as `:latest`, and restarts the `renegade-web` deployment. Defaults are `thegitea.lousy.ddnss.org/lousy/renegade-web` and `./Renegade`.
 
 
 ## Known Issues

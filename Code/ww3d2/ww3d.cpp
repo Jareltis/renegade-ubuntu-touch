@@ -566,7 +566,7 @@ bool WW3D::Submit_Fixed_Function_Draw(const FixedFunctionSubmitDesc &submission)
 	SubmitLightDesc fallback_lights[MAX_SUBMIT_LIGHTS];
 	LightingSubmitDesc fallback_lighting;
 	const LightingSubmitDesc *lighting = submission.Lighting;
-	if (lighting == NULL) {
+	if (lighting == NULL && !submission.ShadowOnly) {
 		Capture_Current_Lighting_Submission(fallback_lighting, fallback_lights, MAX_SUBMIT_LIGHTS);
 		lighting = &fallback_lighting;
 	}
@@ -600,7 +600,7 @@ bool WW3D::Submit_Fixed_Function_Draw(const FixedFunctionSubmitDesc &submission)
 		submission.Material,
 		classification,
 		submission.ReceiveShadows,
-		submission.CastShadows,
+		submission.ShadowCascadeMask,
 		submission.ShadowOnly,
 		submission.WorldTransform,
 		submission.ViewTransform,

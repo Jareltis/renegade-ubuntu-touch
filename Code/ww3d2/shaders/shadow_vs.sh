@@ -19,6 +19,13 @@ void ComputeShadowProjections(highp vec3 worldPos,
     out highp vec3 shadowProj1,
     out highp vec3 shadowProj2)
 {
+    if (u_shadowConfig.w < 0.5) {
+        shadowProj0 = vec3_splat(0.0);
+        shadowProj1 = vec3_splat(0.0);
+        shadowProj2 = vec3_splat(0.0);
+        return;
+    }
+
     highp vec4 wp = vec4(worldPos, 1.0);
     highp vec4 p0 = mul(u_shadowLightViewProj[0], wp);
     highp vec4 p1 = mul(u_shadowLightViewProj[1], wp);

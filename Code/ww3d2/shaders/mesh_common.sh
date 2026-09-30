@@ -46,6 +46,36 @@ float ApplyAlphaOp(float op, float currentAlpha, vec4 texel)
     return currentAlpha;
 }
 
+float ResolveMaterialAlpha(vec4 litConfig, float materialAlpha, float vertexAlpha)
+{
+    return litConfig.x < 0.5 || litConfig.y > 0.5 ? vertexAlpha : materialAlpha;
+}
+
+float ApplyStage0Alpha(float colorOp, float alphaOp, float currentAlpha, vec4 texel)
+{
+    // Bump and DOTPRODUCT3 leave alpha unchanged in the main material path.
+    if (colorOp > 8.5 && colorOp < 11.5) return currentAlpha;
+    return ApplyAlphaOp(alphaOp, currentAlpha, texel);
+}
+
+vec2 ResolveBumpTexcoord(float colorOp, vec2 uv, vec4 bumpTexel, vec4 bumpMatrix)
+{
+    if (colorOp > 8.5 && colorOp < 10.5) {
+        vec2 bump = bumpTexel.rg * 2.0 - 1.0;
+        return uv + vec2(
+            bump.x * bumpMatrix.x + bump.y * bumpMatrix.y,
+            bump.x * bumpMatrix.z + bump.y * bumpMatrix.w);
+    }
+    return uv;
+}
+
+bool AlphaTestFails(float alpha, float reference, float inverted)
+{
+    return reference >= 0.0 &&
+        ((inverted < 0.5 && alpha < reference) ||
+         (inverted >= 0.5 && alpha > reference));
+}
+
 void ApplyFog(inout vec3 color, float fogMode, float fogAmount, vec3 fogColor)
 {
     if (fogMode > 0.5) {

@@ -243,7 +243,7 @@ public:
 		const FixedFunctionStateDesc *RenderState = NULL;
 		bool Strip = false;
 		bool ReceiveShadows = false;
-		bool CastShadows = false;
+		std::uint8_t ShadowCascadeMask = 0;
 		bool ShadowOnly = false;
 	};
 

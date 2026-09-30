@@ -21,6 +21,7 @@
 #include "indexbuffer.h"
 #include "dx8wrapper.h"
 #include "bgfxrenderer.h"
+#include "shadowmap.h"
 #include "vertmaterial.h"
 #include "texture.h"
 #include "matrix4.h"
@@ -403,7 +404,7 @@ void SortingRendererClass::Insert_Triangles_Internal(
 		use_explicit_shadow_flags
 			? receive_shadows
 			: render_state.shader.Get_Dst_Blend_Func() == ShaderClass::DSTBLEND_ZERO;
-	submission.CastShadows = use_explicit_shadow_flags ? cast_shadows : false;
+	submission.ShadowCascadeMask = use_explicit_shadow_flags && cast_shadows ? ShadowMapManager::ALL_CASCADE_MASK : 0;
 	submission.Strip = false;
 	Insert_Fixed_Function_Draw(bounding_sphere, submission);
 }
@@ -821,7 +822,12 @@ void SortingRendererClass::Flush()
 		state->Remove();
 		
 		if (Uses_Sorting_Pool(state)) {
-			if (overlapping_node_count != 0 && !Overlaps_Current_Sorting_Pool(state)) {
+			const bool pool_capacity_exceeded = overlapping_node_count != 0 &&
+				(overlapping_node_count == MAX_OVERLAPPING_NODES ||
+				 overlapping_vertex_count + state->vertex_count > 65535u ||
+				 (overlapping_polygon_count + state->polygon_count) * 3u > 65535u);
+			if (overlapping_node_count != 0 &&
+				(!Overlaps_Current_Sorting_Pool(state) || pool_capacity_exceeded)) {
 				Flush_Sorting_Pool();
 			}
 			Insert_To_Sorting_Pool(state);

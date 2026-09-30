@@ -27,12 +27,14 @@
 #include "vector3.h"
 #include "aabox.h"
 #include "obbox.h"
+#include "ww3d.h"
 #include <bgfx/bgfx.h>
 
 class CameraClass;
 class VertexBufferClass;
 class IndexBufferClass;
 class SphereClass;
+struct MaterialClassification;
 
 /**
 ** ShadowMapManager
@@ -47,6 +49,7 @@ class ShadowMapManager
 {
 public:
     static constexpr int NUM_CASCADES = 3;
+    static constexpr uint8_t ALL_CASCADE_MASK = (1u << NUM_CASCADES) - 1u;
     static constexpr int DEFAULT_CASCADE_SIZE = 2048;
     static constexpr float DEFAULT_SHADOW_DISTANCE = 200.0f;
     static constexpr float DEFAULT_SHADOW_INTENSITY = 0.3f;
@@ -109,11 +112,12 @@ public:
     static void Setup_Shadow_Views();
 
     /**
-    ** Submit the current geometry to all shadow cascade views.
+    ** Submit the current geometry to the selected shadow cascade views.
     ** Call after the normal bgfx submit to also render into shadow maps.
     ** Re-binds vertex/index buffers since bgfx consumes them on submit.
     */
     static void Submit_Shadow_Draws(
+        uint8_t cascade_mask,
         const VertexBufferClass &vertex_buffer,
         unsigned vertex_buffer_offset,
         unsigned index_base_offset,
@@ -125,14 +129,18 @@ public:
         uint32_t submitted_index_count,
         bool use_direct_vertex_buffer,
         bool use_direct_index_buffer,
-        const bgfx::TransientVertexBuffer *transient_vb,
-        const bgfx::TransientIndexBuffer *transient_ib,
+        bgfx::DynamicVertexBufferHandle stream_vb,
+        uint32_t stream_first_vertex,
+        bgfx::DynamicIndexBufferHandle stream_ib,
+        uint32_t stream_first_index,
         const Matrix4 &world,
+        const Matrix4 &view,
         bgfx::TextureHandle stage0_texture,
         uint32_t stage0_flags,
         bgfx::TextureHandle stage1_texture,
         uint32_t stage1_flags,
-        bool alpha_test_enabled,
+        const MaterialClassification &classification,
+        const WW3D::FixedFunctionStateDesc *render_state,
         unsigned cull_mode);
 
     // Shadow pass state management
@@ -148,7 +156,7 @@ public:
     static float Get_Cascade_Split(int cascade) { return CascadeSplits[cascade]; }
     static int Get_Cascade_Size() { return CascadeSize; }
     static bool Get_Cascade_Cull_Box(int cascade, OBBoxClass *set_box);
-    static bool Intersects_Shadow_Cascades(const SphereClass &sphere);
+    static uint8_t Get_Cascade_Mask(const SphereClass &sphere);
 
 private:
     static void Compute_Cascade_Splits(float near_clip, float far_clip);
@@ -174,6 +182,8 @@ private:
     // Shadow depth shader
     static bgfx::ProgramHandle ShadowProgram;
     static bgfx::ProgramHandle ShadowSkinProgram;
+    static bgfx::ProgramHandle ShadowCutoutProgram;
+    static bgfx::ProgramHandle ShadowSkinCutoutProgram;
 
     // Uniforms
     static bgfx::UniformHandle ShadowMapSampler;

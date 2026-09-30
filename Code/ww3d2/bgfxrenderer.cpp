@@ -76,6 +76,7 @@ bgfx::UniformHandle BgfxRenderer::MeshTexgenModeUniform = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle BgfxRenderer::MeshTexTransformFlagsUniform = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle BgfxRenderer::MeshTexTransform0Uniform = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle BgfxRenderer::MeshTexTransform1Uniform = BGFX_INVALID_HANDLE;
+bgfx::UniformHandle BgfxRenderer::ShadowMaterialModelViewUniform = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle BgfxRenderer::MeshSkinPaletteUniform = BGFX_INVALID_HANDLE;
 bgfx::UniformHandle BgfxRenderer::MeshSkinPaletteInfoUniform = BGFX_INVALID_HANDLE;
 bgfx::ProgramHandle BgfxRenderer::OverlayProgram = BGFX_INVALID_HANDLE;
@@ -95,11 +96,112 @@ constexpr unsigned kUnsetRenderState = 0x12345678u;
 constexpr std::uint32_t MaxSubmitLights = WW3D::MAX_SUBMIT_LIGHTS;
 constexpr uint16_t SkinPaletteWidth = 1024;
 constexpr uint16_t SkinPaletteHeight = 512;
-constexpr std::uint32_t LegacyTransientVertexBufferBytes = 32u << 20;
-constexpr std::uint32_t LegacyTransientIndexBufferBytes = 8u << 20;
-
 constexpr uint16_t InvalidFrameBufferIndex = UINT16_MAX;
-bool LoggedTransientBufferExhaustion = false;
+
+// Keep frame-local geometry in reusable dynamic buffers. bgfx's GL transient
+// path recreates its entire buffer capacity on every populated frame.
+constexpr uint32_t GeometryStreamFrameCount = 3;
+constexpr uint32_t InitialStreamVertexBytes = 64u << 10;
+constexpr uint32_t InitialStreamIndexCount = 8u << 10;
+
+struct StreamVertexBuffer
+{
+    bgfx::DynamicVertexBufferHandle Handle;
+    uint32_t LayoutHash;
+    uint32_t Capacity;
+    uint32_t Used;
+};
+
+struct StreamIndexBuffer
+{
+    bgfx::DynamicIndexBufferHandle Handle;
+    uint32_t Capacity;
+    uint32_t Used;
+};
+
+struct GeometryStreamFrame
+{
+    std::vector<StreamVertexBuffer> Vertices;
+    std::vector<StreamIndexBuffer> Indices;
+};
+
+GeometryStreamFrame GeometryStreamFrames[GeometryStreamFrameCount];
+uint32_t GeometryStreamFrameIndex = 0;
+
+bgfx::DynamicVertexBufferHandle Allocate_Stream_Vertices(
+    const bgfx::VertexLayout &layout, uint32_t count, uint32_t &first_vertex)
+{
+    std::vector<StreamVertexBuffer> &buffers = GeometryStreamFrames[GeometryStreamFrameIndex].Vertices;
+    uint32_t capacity = std::max(count, InitialStreamVertexBytes / layout.getStride());
+    for (StreamVertexBuffer &buffer : buffers) {
+        if (buffer.LayoutHash != layout.m_hash) {
+            continue;
+        }
+        if (count <= buffer.Capacity - buffer.Used) {
+            first_vertex = buffer.Used;
+            buffer.Used += count;
+            return buffer.Handle;
+        }
+        capacity = std::max(capacity, buffer.Capacity * 2);
+    }
+
+    // Add storage rather than resize a handle already bound by earlier draws.
+    // Updates execute before all sorted draws, so their slices must not overlap.
+    const bgfx::DynamicVertexBufferHandle handle = bgfx::createDynamicVertexBuffer(capacity, layout);
+    if (bgfx::isValid(handle)) {
+        buffers.push_back({handle, layout.m_hash, capacity, count});
+        first_vertex = 0;
+    }
+    return handle;
+}
+
+bgfx::DynamicIndexBufferHandle Allocate_Stream_Indices(uint32_t count, uint32_t &first_index)
+{
+    std::vector<StreamIndexBuffer> &buffers = GeometryStreamFrames[GeometryStreamFrameIndex].Indices;
+    uint32_t capacity = std::max(count, InitialStreamIndexCount);
+    for (StreamIndexBuffer &buffer : buffers) {
+        if (count <= buffer.Capacity - buffer.Used) {
+            first_index = buffer.Used;
+            buffer.Used += count;
+            return buffer.Handle;
+        }
+        capacity = std::max(capacity, buffer.Capacity * 2);
+    }
+
+    const bgfx::DynamicIndexBufferHandle handle = bgfx::createDynamicIndexBuffer(capacity);
+    if (bgfx::isValid(handle)) {
+        buffers.push_back({handle, capacity, count});
+        first_index = 0;
+    }
+    return handle;
+}
+
+void Advance_Geometry_Stream_Frame()
+{
+    GeometryStreamFrameIndex = (GeometryStreamFrameIndex + 1) % GeometryStreamFrameCount;
+    GeometryStreamFrame &frame = GeometryStreamFrames[GeometryStreamFrameIndex];
+    for (StreamVertexBuffer &buffer : frame.Vertices) {
+        buffer.Used = 0;
+    }
+    for (StreamIndexBuffer &buffer : frame.Indices) {
+        buffer.Used = 0;
+    }
+}
+
+void Destroy_Geometry_Streams()
+{
+    for (GeometryStreamFrame &frame : GeometryStreamFrames) {
+        for (const StreamVertexBuffer &buffer : frame.Vertices) {
+            bgfx::destroy(buffer.Handle);
+        }
+        for (const StreamIndexBuffer &buffer : frame.Indices) {
+            bgfx::destroy(buffer.Handle);
+        }
+        frame.Vertices.clear();
+        frame.Indices.clear();
+    }
+    GeometryStreamFrameIndex = 0;
+}
 
 struct ViewTransformState
 {
@@ -111,6 +213,7 @@ struct ViewTransformState
     uint16_t ViewportWidth = 0;
     uint16_t ViewportHeight = 0;
     uint16_t ViewId = 0;
+    bgfx::ViewMode::Enum Mode = bgfx::ViewMode::Default;
 };
 
 struct CapturedMovieFrame
@@ -176,8 +279,6 @@ struct QueuedOverlaySubmission
 };
 
 constexpr uint16_t FirstDynamicViewId = 3; // 0-2 reserved for shadow cascades
-constexpr uint16_t MaxDynamicViewId = 254;
-constexpr uint16_t OverlayViewId = 255;
 const float IdentityMatrix[16] = {
     1.0f, 0.0f, 0.0f, 0.0f,
     0.0f, 1.0f, 0.0f, 0.0f,
@@ -196,7 +297,8 @@ uint32_t PendingViewportY = 0;
 uint32_t PendingViewportWidth = 0;
 uint32_t PendingViewportHeight = 0;
 TextureClass *CurrentRenderTargetTexture = nullptr;
-std::vector<ViewTransformState> ConfiguredViews;
+ViewTransformState ConfiguredView;
+bool ConfiguredViewValid = false;
 std::mutex MovieCaptureMutex;
 bool MovieCaptureActive = false;
 bool MovieCaptureConfigured = false;
@@ -490,7 +592,7 @@ std::string Join_Supported_Renderer_Names()
 
 void Clear_Overlay_Submission_Queue();
 void Flush_Overlay_Submission_Queue();
-void Prepare_Overlay_View_For_Target(bgfx::FrameBufferHandle frame_buffer, std::uint32_t width, std::uint32_t height);
+uint16_t Prepare_Overlay_View_For_Target(bgfx::FrameBufferHandle frame_buffer, std::uint32_t width, std::uint32_t height);
 
 bool Is_Window_Fullscreen(SDL_Window *window)
 {
@@ -570,20 +672,20 @@ float Decode_Dword_Float(unsigned value)
 
 void Reset_Frame_View_Allocation()
 {
-    if (!ConfiguredViews.empty()) {
+    if (ConfiguredViewValid) {
         WWPerfMonClass::Record_Scene_View_Flush();
     }
     CurrentMainViewId = FirstDynamicViewId;
     NextDynamicViewId = FirstDynamicViewId;
-    ConfiguredViews.clear();
+    ConfiguredViewValid = false;
 }
 
 void Invalidate_Configured_Views()
 {
-    if (!ConfiguredViews.empty()) {
+    if (ConfiguredViewValid) {
         WWPerfMonClass::Record_Scene_View_Flush();
     }
-    ConfiguredViews.clear();
+    ConfiguredViewValid = false;
 }
 
 void Reset_Default_Viewport(uint32_t width, uint32_t height)
@@ -600,15 +702,12 @@ void Reset_Frame_State(uint32_t width, uint32_t height)
     Reset_Default_Viewport(width, height);
 }
 
-uint16_t Acquire_View()
+uint16_t Acquire_View(bgfx::ViewMode::Enum mode, const char *name)
 {
-    if (NextDynamicViewId > MaxDynamicViewId) {
-        return CurrentMainViewId;
-    }
-
     const uint16_t view_id = NextDynamicViewId++;
     WWPerfMonClass::Record_Scene_View_Allocation();
-    bgfx::setViewMode(view_id, bgfx::ViewMode::Sequential);
+    bgfx::setViewName(view_id, name);
+    bgfx::setViewMode(view_id, mode);
     bgfx::setViewFrameBuffer(view_id, Get_Current_Frame_Buffer());
     bgfx::setViewRect(
         view_id,
@@ -620,26 +719,40 @@ uint16_t Acquire_View()
     return view_id;
 }
 
-uint16_t Configure_View(const Matrix4 &view, const Matrix4 &projection)
+Matrix4 Build_Bgfx_Projection(const Matrix4 &projection)
 {
-    for (const ViewTransformState &configured_view : ConfiguredViews) {
-        if (Matrices_Are_Equal(configured_view.View, view) &&
-            Matrices_Are_Equal(configured_view.Projection, projection) &&
-            configured_view.FrameBufferIndex == Get_Current_Frame_Buffer_Index() &&
-            configured_view.ViewportX == PendingViewportX &&
-            configured_view.ViewportY == PendingViewportY &&
-            configured_view.ViewportWidth == PendingViewportWidth &&
-            configured_view.ViewportHeight == PendingViewportHeight) {
-            CurrentMainViewId = configured_view.ViewId;
-            return configured_view.ViewId;
-        }
+    const bgfx::Caps *caps = bgfx::getCaps();
+    if (caps == nullptr || !caps->homogeneousDepth) {
+        return projection;
     }
 
-    const uint16_t view_id = Acquire_View();
+    Matrix4 adjusted = projection;
+    for (int column = 0; column < 4; ++column) {
+        adjusted[2][column] = 2.0f * projection[2][column] - projection[3][column];
+    }
+    return adjusted;
+}
+
+uint16_t Configure_View(const Matrix4 &view, const Matrix4 &projection, bgfx::ViewMode::Enum mode)
+{
+    if (ConfiguredViewValid &&
+        Matrices_Are_Equal(ConfiguredView.View, view) &&
+        Matrices_Are_Equal(ConfiguredView.Projection, projection) &&
+        ConfiguredView.FrameBufferIndex == Get_Current_Frame_Buffer_Index() &&
+        ConfiguredView.ViewportX == PendingViewportX &&
+        ConfiguredView.ViewportY == PendingViewportY &&
+        ConfiguredView.ViewportWidth == PendingViewportWidth &&
+        ConfiguredView.ViewportHeight == PendingViewportHeight &&
+        ConfiguredView.Mode == mode) {
+        CurrentMainViewId = ConfiguredView.ViewId;
+        return ConfiguredView.ViewId;
+    }
+
+    const uint16_t view_id = Acquire_View(mode, "Scene");
     const Matrix4 bgfx_view = view.Transpose();
-    const Matrix4 bgfx_projection = projection.Transpose();
+    const Matrix4 bgfx_projection = Build_Bgfx_Projection(projection).Transpose();
     bgfx::setViewTransform(view_id, &bgfx_view[0][0], &bgfx_projection[0][0]);
-    ConfiguredViews.push_back({
+    ConfiguredView = {
         view,
         projection,
         Get_Current_Frame_Buffer_Index(),
@@ -647,7 +760,9 @@ uint16_t Configure_View(const Matrix4 &view, const Matrix4 &projection)
         static_cast<uint16_t>(PendingViewportY),
         static_cast<uint16_t>(PendingViewportWidth),
         static_cast<uint16_t>(PendingViewportHeight),
-        view_id});
+        view_id,
+        mode};
+    ConfiguredViewValid = true;
     CurrentMainViewId = view_id;
     return view_id;
 }
@@ -1653,25 +1768,17 @@ uint32_t Get_Compressed_Level_Size(WW3DFormat format, uint32_t width, uint32_t h
     }
 }
 
-uint16_t Get_Min_Mip_Dimension(bool compressed)
+uint16_t Get_Next_Mip_Dimension(uint16_t dimension)
 {
-    return compressed ? 4u : 1u;
+    return static_cast<uint16_t>(std::max<uint32_t>(dimension >> 1, 1u));
 }
 
-uint16_t Get_Next_Mip_Dimension(uint16_t dimension, bool compressed)
+uint8_t Get_Full_Mip_Count(uint16_t width, uint16_t height)
 {
-    const uint16_t min_dimension = Get_Min_Mip_Dimension(compressed);
-    const uint16_t halved = static_cast<uint16_t>(std::max<uint32_t>(dimension >> 1, min_dimension));
-    return halved;
-}
-
-uint8_t Get_Full_Mip_Count(uint16_t width, uint16_t height, bool compressed)
-{
-    const uint16_t min_dimension = Get_Min_Mip_Dimension(compressed);
     uint8_t mip_count = 1;
-    while (width > min_dimension || height > min_dimension) {
-        width = Get_Next_Mip_Dimension(width, compressed);
-        height = Get_Next_Mip_Dimension(height, compressed);
+    while (width > 1u || height > 1u) {
+        width = Get_Next_Mip_Dimension(width);
+        height = Get_Next_Mip_Dimension(height);
         ++mip_count;
     }
     return mip_count;
@@ -1751,7 +1858,7 @@ void Initialize_Missing_Texture_Mips(
     }
 
     const bool compressed = Is_Compressed_Format(source_format);
-    const uint8_t full_mip_count = Get_Full_Mip_Count(base_width, base_height, compressed);
+    const uint8_t full_mip_count = Get_Full_Mip_Count(base_width, base_height);
     if (existing_mip_count >= full_mip_count) {
         return;
     }
@@ -1767,8 +1874,8 @@ void Initialize_Missing_Texture_Mips(
     uint16_t source_level_height = last_uploaded_height;
 
     for (uint8_t level = static_cast<uint8_t>(existing_mip_count); level < full_mip_count; ++level) {
-        const uint16_t mip_width = Get_Next_Mip_Dimension(source_level_width, compressed);
-        const uint16_t mip_height = Get_Next_Mip_Dimension(source_level_height, compressed);
+        const uint16_t mip_width = static_cast<uint16_t>(std::max<uint32_t>(base_width >> level, 1u));
+        const uint16_t mip_height = static_cast<uint16_t>(std::max<uint32_t>(base_height >> level, 1u));
 
         std::vector<uint8_t> upload_pixels;
         if (can_downsample_bgra8) {
@@ -2068,8 +2175,6 @@ bool BgfxRenderer::Init(void *window_handle, bool lite)
     init.resolution.width = Width;
     init.resolution.height = Height;
     init.resolution.reset = Get_Reset_Flags();
-    init.limits.maxTransientVbSize = LegacyTransientVertexBufferBytes;
-    init.limits.maxTransientIbSize = LegacyTransientIndexBufferBytes;
 
     bool initialized = false;
     const char *video_driver = SDL_GetCurrentVideoDriver();
@@ -2119,6 +2224,7 @@ bool BgfxRenderer::Init(void *window_handle, bool lite)
     if (!Init_Render_Resources()) {
         WWDEBUG_SAY(("BgfxRenderer::Init failed to initialize renderer resources\n"));
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "BgfxRenderer::Init failed to initialize renderer resources");
+        Shutdown_Render_Resources();
         bgfx::shutdown();
         return false;
     }
@@ -2229,7 +2335,6 @@ void BgfxRenderer::Apply_Reset_State()
     bgfx::reset(Width, Height, Get_Reset_Flags());
     ActiveWidth = Width;
     ActiveHeight = Height;
-    bgfx::setViewFrameBuffer(OverlayViewId, BGFX_INVALID_HANDLE);
     Reset_Frame_State(ActiveWidth, ActiveHeight);
 }
 
@@ -2277,11 +2382,11 @@ bool BgfxRenderer::Set_Render_Target(TextureClass &texture)
         return false;
     }
 
+    Flush_Overlay_Submission_Queue();
+    Clear_Overlay_Submission_Queue();
     ActiveWidth = static_cast<uint32_t>(texture.Get_Width());
     ActiveHeight = static_cast<uint32_t>(texture.Get_Height());
     Set_Current_Render_Target(&texture);
-    bgfx::setViewFrameBuffer(OverlayViewId, frame_buffer);
-    bgfx::setViewRect(OverlayViewId, 0, 0, static_cast<uint16_t>(ActiveWidth), static_cast<uint16_t>(ActiveHeight));
     Reset_Default_Viewport(ActiveWidth, ActiveHeight);
     Invalidate_Configured_Views();
     return true;
@@ -2330,11 +2435,11 @@ void BgfxRenderer::Reset_Render_Target()
         return;
     }
 
+    Flush_Overlay_Submission_Queue();
+    Clear_Overlay_Submission_Queue();
     ActiveWidth = Width;
     ActiveHeight = Height;
     Set_Current_Render_Target(nullptr);
-    bgfx::setViewFrameBuffer(OverlayViewId, BGFX_INVALID_HANDLE);
-    bgfx::setViewRect(OverlayViewId, 0, 0, static_cast<uint16_t>(Width), static_cast<uint16_t>(Height));
     Reset_Default_Viewport(ActiveWidth, ActiveHeight);
     Invalidate_Configured_Views();
 }
@@ -2352,16 +2457,6 @@ void BgfxRenderer::Set_Camera(const Matrix3D &view, const Matrix4 &projection)
 
     CurrentViewMatrix = Matrix4(view);
     CurrentProjectionMatrix = projection;
-    Configure_View(CurrentViewMatrix, CurrentProjectionMatrix);
-}
-
-void BgfxRenderer::Prepare_Overlay_View()
-{
-    if (!IsInitted) {
-        return;
-    }
-
-    Prepare_Overlay_View_For_Target(Get_Current_Frame_Buffer(), ActiveWidth, ActiveHeight);
 }
 
 void BgfxRenderer::End_Frame()
@@ -2373,6 +2468,7 @@ void BgfxRenderer::End_Frame()
     Flush_Overlay_Submission_Queue();
     Maybe_Request_Auto_Screenshot();
     bgfx::frame();
+    Advance_Geometry_Stream_Frame();
     Clear_Overlay_Submission_Queue();
     Destroy_Deferred_Texture_Handles();
     const bgfx::Stats *stats = bgfx::getStats();
@@ -2516,18 +2612,16 @@ uint16_t BgfxRenderer::Get_Main_View_Id()
     return CurrentMainViewId;
 }
 
-uint16_t BgfxRenderer::Get_View_Id(const Matrix4 &view, const Matrix4 &projection)
+uint16_t BgfxRenderer::Get_View_Id(const Matrix4 &view, const Matrix4 &projection, bool preserve_order)
 {
     if (!IsInitted) {
         return CurrentMainViewId;
     }
 
-    return Configure_View(view, projection);
-}
-
-uint16_t BgfxRenderer::Get_Overlay_View_Id()
-{
-    return OverlayViewId;
+    return Configure_View(
+        view,
+        projection,
+        preserve_order ? bgfx::ViewMode::Sequential : bgfx::ViewMode::Default);
 }
 
 const Matrix4 &BgfxRenderer::Get_Current_View_Matrix()
@@ -2833,8 +2927,7 @@ bgfx::TextureHandle BgfxRenderer::Create_Texture(TextureClass &texture)
         has_mips &&
         mip_level_count < Get_Full_Mip_Count(
             static_cast<uint16_t>(base_description.Width),
-            static_cast<uint16_t>(base_description.Height),
-            source_is_compressed);
+            static_cast<uint16_t>(base_description.Height));
 
     for (unsigned level = 0; level < mip_level_count; ++level) {
         SurfaceClass *surface = texture.Get_Surface_Level(level);
@@ -2988,21 +3081,19 @@ WW3D::OverlayStateDesc Build_Default_Overlay_State()
 
 struct OverlayGeometryBinding
 {
-    bgfx::TransientVertexBuffer TransientVertexBuffer = {};
-    bgfx::TransientIndexBuffer TransientIndexBuffer = {};
-    bgfx::VertexBufferHandle VertexBuffer = BGFX_INVALID_HANDLE;
-    bgfx::IndexBufferHandle IndexBuffer = BGFX_INVALID_HANDLE;
+    bgfx::DynamicVertexBufferHandle VertexBuffer = BGFX_INVALID_HANDLE;
+    bgfx::DynamicIndexBufferHandle IndexBuffer = BGFX_INVALID_HANDLE;
+    uint32_t FirstVertex = 0;
+    uint32_t FirstIndex = 0;
 
-    void Destroy()
+    void Bind(
+        std::uint32_t vertex_offset,
+        std::uint32_t vertex_count,
+        std::uint32_t index_offset,
+        std::uint32_t index_count) const
     {
-        if (bgfx::isValid(IndexBuffer)) {
-            bgfx::destroy(IndexBuffer);
-            IndexBuffer = BGFX_INVALID_HANDLE;
-        }
-        if (bgfx::isValid(VertexBuffer)) {
-            bgfx::destroy(VertexBuffer);
-            VertexBuffer = BGFX_INVALID_HANDLE;
-        }
+        bgfx::setVertexBuffer(0, VertexBuffer, FirstVertex + vertex_offset, vertex_count);
+        bgfx::setIndexBuffer(IndexBuffer, FirstIndex + index_offset, index_count);
     }
 };
 
@@ -3074,48 +3165,26 @@ bool Prepare_Overlay_Geometry(
         return false;
     }
 
-    if (bgfx::getAvailTransientVertexBuffer(vertex_count, layout) == vertex_count
-        && bgfx::getAvailTransientIndexBuffer(index_count) == index_count) {
-        bgfx::allocTransientVertexBuffer(&binding.TransientVertexBuffer, vertex_count, layout);
-        bgfx::allocTransientIndexBuffer(&binding.TransientIndexBuffer, index_count);
-        std::memcpy(
-            binding.TransientVertexBuffer.data,
-            vertices,
-            static_cast<size_t>(vertex_count) * sizeof(BgfxOverlayVertex));
-        std::memcpy(
-            binding.TransientIndexBuffer.data,
-            indices,
-            static_cast<size_t>(index_count) * sizeof(std::uint16_t));
-        bgfx::setVertexBuffer(0, &binding.TransientVertexBuffer);
-        bgfx::setIndexBuffer(&binding.TransientIndexBuffer);
-        return true;
-    }
-
-    const bgfx::Memory *vertex_memory = bgfx::copy(
-        vertices,
-        static_cast<std::uint32_t>(static_cast<size_t>(vertex_count) * sizeof(BgfxOverlayVertex)));
-    const bgfx::Memory *index_memory = bgfx::copy(
-        indices,
-        static_cast<std::uint32_t>(static_cast<size_t>(index_count) * sizeof(std::uint16_t)));
-    binding.VertexBuffer = bgfx::createVertexBuffer(vertex_memory, layout);
-    binding.IndexBuffer = bgfx::createIndexBuffer(index_memory);
+    binding.VertexBuffer = Allocate_Stream_Vertices(layout, vertex_count, binding.FirstVertex);
+    binding.IndexBuffer = Allocate_Stream_Indices(index_count, binding.FirstIndex);
     if (!bgfx::isValid(binding.VertexBuffer) || !bgfx::isValid(binding.IndexBuffer)) {
-        binding.Destroy();
         return false;
     }
-
-    bgfx::setVertexBuffer(0, binding.VertexBuffer);
-    bgfx::setIndexBuffer(binding.IndexBuffer);
+    bgfx::update(binding.VertexBuffer, binding.FirstVertex,
+        bgfx::copy(vertices, vertex_count * sizeof(BgfxOverlayVertex)));
+    bgfx::update(binding.IndexBuffer, binding.FirstIndex,
+        bgfx::copy(indices, index_count * sizeof(std::uint16_t)));
     return true;
 }
 
-void Prepare_Overlay_View_For_Target(bgfx::FrameBufferHandle frame_buffer, std::uint32_t width, std::uint32_t height)
+uint16_t Prepare_Overlay_View_For_Target(bgfx::FrameBufferHandle frame_buffer, std::uint32_t width, std::uint32_t height)
 {
-    bgfx::setViewMode(OverlayViewId, bgfx::ViewMode::Sequential);
-    bgfx::setViewFrameBuffer(OverlayViewId, frame_buffer);
-    bgfx::setViewRect(OverlayViewId, 0, 0, static_cast<uint16_t>(width), static_cast<uint16_t>(height));
-    bgfx::setViewTransform(OverlayViewId, IdentityMatrix, IdentityMatrix);
-    bgfx::setViewClear(OverlayViewId, 0, 0, 1.0f, 0);
+    const uint16_t view_id = Acquire_View(bgfx::ViewMode::Sequential, "Overlay");
+    bgfx::setViewFrameBuffer(view_id, frame_buffer);
+    bgfx::setViewRect(view_id, 0, 0, static_cast<uint16_t>(width), static_cast<uint16_t>(height));
+    bgfx::setViewTransform(view_id, IdentityMatrix, IdentityMatrix);
+    bgfx::setViewClear(view_id, 0, 0, 1.0f, 0);
+    return view_id;
 }
 
 void Clear_Overlay_Submission_Queue()
@@ -3140,6 +3209,23 @@ void Flush_Overlay_Submission_Queue()
     const bgfx::ProgramHandle overlay_program = BgfxRenderer::Get_Overlay_Program();
     const bgfx::ProgramHandle movie_program = BgfxRenderer::Get_Movie_YUV_Program();
     const bgfx::UniformHandle movie_config_uniform = BgfxRenderer::Get_Movie_YUV_Config_Uniform();
+
+    OverlayGeometryBinding binding;
+    if (!Prepare_Overlay_Geometry(
+            OverlaySubmissionVertices.data(),
+            static_cast<std::uint32_t>(OverlaySubmissionVertices.size()),
+            OverlaySubmissionIndices.data(),
+            static_cast<std::uint32_t>(OverlaySubmissionIndices.size()),
+            BgfxRenderer::Get_Overlay_Layout(),
+            binding)) {
+        return;
+    }
+
+    bool target_configured = false;
+    uint16_t target_frame_buffer_index = InvalidFrameBufferIndex;
+    std::uint32_t target_width = 0;
+    std::uint32_t target_height = 0;
+    uint16_t overlay_view_id = 0;
 
     for (std::vector<QueuedOverlaySubmission>::iterator it = OverlaySubmissionQueue.begin();
          it != OverlaySubmissionQueue.end();
@@ -3166,23 +3252,28 @@ void Flush_Overlay_Submission_Queue()
             continue;
         }
 
-        const BgfxOverlayVertex *queued_vertices =
-            OverlaySubmissionVertices.data() + queued.VertexOffset;
-        const std::uint16_t *queued_indices =
-            OverlaySubmissionIndices.data() + queued.IndexOffset;
-
-        OverlayGeometryBinding binding;
-        if (!Prepare_Overlay_Geometry(
-                queued_vertices,
-                queued.VertexCount,
-                queued_indices,
-                queued.IndexCount,
-                BgfxRenderer::Get_Overlay_Layout(),
-                binding)) {
-            continue;
+        const uint16_t frame_buffer_index = bgfx::isValid(frame_buffer)
+            ? frame_buffer.idx
+            : InvalidFrameBufferIndex;
+        if (!target_configured ||
+            target_frame_buffer_index != frame_buffer_index ||
+            target_width != queued.TargetWidth ||
+            target_height != queued.TargetHeight) {
+            overlay_view_id = Prepare_Overlay_View_For_Target(
+                frame_buffer,
+                queued.TargetWidth,
+                queued.TargetHeight);
+            target_configured = true;
+            target_frame_buffer_index = frame_buffer_index;
+            target_width = queued.TargetWidth;
+            target_height = queued.TargetHeight;
         }
 
-        Prepare_Overlay_View_For_Target(frame_buffer, queued.TargetWidth, queued.TargetHeight);
+        binding.Bind(
+            queued.VertexOffset,
+            queued.VertexCount,
+            queued.IndexOffset,
+            queued.IndexCount);
         if (is_yuv) {
             bgfx::setTexture(0, BgfxRenderer::Get_Texture0_Uniform(), queued.LumaTexture, queued.SamplerFlags);
             bgfx::setTexture(1, BgfxRenderer::Get_Texture1_Uniform(), queued.ChromaTexture, queued.SamplerFlags);
@@ -3196,7 +3287,7 @@ void Flush_Overlay_Submission_Queue()
             bgfx::setUniform(movie_config_uniform, movie_config);
             bgfx::setState(Build_Overlay_Render_State(Build_Default_Overlay_State()));
             bgfx::setStencil(Build_Stencil_State());
-            bgfx::submit(OverlayViewId, movie_program);
+            bgfx::submit(overlay_view_id, movie_program);
         } else {
             bgfx::TextureHandle texture = BgfxRenderer::Get_White_Texture();
             std::uint32_t sampler_flags =
@@ -3213,10 +3304,8 @@ void Flush_Overlay_Submission_Queue()
             BgfxRenderer::Apply_Overlay_Config(queued.HasTexture, queued.State.AlphaMaskTexture);
             bgfx::setState(Build_Overlay_Render_State(queued.State));
             bgfx::setStencil(Build_Stencil_State());
-            bgfx::submit(OverlayViewId, overlay_program);
+            bgfx::submit(overlay_view_id, overlay_program);
         }
-
-        binding.Destroy();
     }
 
 }
@@ -3447,10 +3536,12 @@ MaterialClassification BgfxRenderer::Classify_Material(const ShaderClass &shader
     c.frag_config[1] = static_cast<float>(Map_Stage1_Color_Op(shader));
 
     float alpha_test_ref = -1.0f;
+    float alpha_test_inverted = 0.0f;
     if (shader.Get_Alpha_Test() == ShaderClass::ALPHATEST_ENABLE) {
         unsigned char alphareference = 0x60;
         if (shader.Get_Src_Blend_Func() == ShaderClass::SRCBLEND_ONE_MINUS_SRC_ALPHA) {
             alphareference = 0xff - 0x60;
+            alpha_test_inverted = 1.0f;
         }
         alpha_test_ref = static_cast<float>(alphareference) / 255.0f;
     }
@@ -3467,7 +3558,7 @@ MaterialClassification BgfxRenderer::Classify_Material(const ShaderClass &shader
 
     c.frag_config2[0] = static_cast<float>(Map_Stage1_Alpha_Op(shader));
     c.frag_config2[1] = fog_mode;
-    c.frag_config2[2] = 0.0f;
+    c.frag_config2[2] = alpha_test_inverted;
     c.frag_config2[3] = 0.0f;
 
     // Pre-compute lighting config and material colors
@@ -3633,14 +3724,8 @@ void BgfxRenderer::Apply_Lighting_Uniforms(
     }
 }
 
-void BgfxRenderer::Apply_Bump_Env_Uniforms(
-    const MaterialClassification &classification,
-    const WW3D::FixedFunctionStateDesc *render_state)
+void BgfxRenderer::Apply_Bump_Env_Matrix(const WW3D::FixedFunctionStateDesc *render_state)
 {
-    float stage0_op = classification.frag_config[0];
-    bool is_bump = (stage0_op > 8.5f && stage0_op < 11.5f);
-    if (!is_bump) return;
-
     float bump_mat[4];
     if (render_state != nullptr) {
         std::memcpy(bump_mat, render_state->BumpEnvMatrix, sizeof(bump_mat));
@@ -3656,6 +3741,16 @@ void BgfxRenderer::Apply_Bump_Env_Uniforms(
         bump_mat[3] = dw2f(DX8Wrapper::Get_Texture_Stage_State(0, D3DTSS_BUMPENVMAT11));
     }
     bgfx::setUniform(MeshBumpEnvMatUniform, bump_mat);
+}
+
+void BgfxRenderer::Apply_Bump_Env_Uniforms(
+    const MaterialClassification &classification,
+    const WW3D::FixedFunctionStateDesc *render_state)
+{
+    const float stage0_op = classification.frag_config[0];
+    if (stage0_op <= 8.5f || stage0_op >= 10.5f) return;
+
+    Apply_Bump_Env_Matrix(render_state);
 
     float bump_lum[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
     if (render_state != nullptr) {
@@ -3725,6 +3820,31 @@ void BgfxRenderer::Apply_Texgen_Uniforms(const WW3D::FixedFunctionStateDesc *ren
     bgfx::setUniform(MeshTexTransform1Uniform, tex_mat1);
 }
 
+void BgfxRenderer::Apply_Cutout_Shadow_Material(
+    const MaterialClassification &classification,
+    const WW3D::FixedFunctionStateDesc *render_state,
+    const Matrix4 &main_model_view)
+{
+    bgfx::setUniform(MeshFragConfigUniform, classification.frag_config);
+    bgfx::setUniform(MeshFragConfig2Uniform, classification.frag_config2);
+    bgfx::setUniform(MeshLitConfigUniform, classification.lit_config);
+    bgfx::setUniform(MeshMaterialDiffuseUniform, classification.material_diffuse);
+    bgfx::setUniform(ShadowMaterialModelViewUniform, &main_model_view[0][0]);
+
+    if (classification.program == MeshShaderProgram::MeshTexgen) {
+        Apply_Texgen_Uniforms(render_state);
+    } else {
+        // The plain main shader ignores mapper state and routes UV0/UV1 directly.
+        const WW3D::FixedFunctionStateDesc passthrough_state;
+        Apply_Texgen_Uniforms(&passthrough_state);
+    }
+
+    const float stage0_op = classification.frag_config[0];
+    if (stage0_op > 8.5f && stage0_op < 10.5f && classification.frag_config2[0] > 0.5f) {
+        Apply_Bump_Env_Matrix(render_state);
+    }
+}
+
 std::uint32_t BgfxRenderer::Convert_Packed_Color(std::uint32_t argb_color)
 {
     return Convert_ARGB_To_ABGR(argb_color);
@@ -3742,11 +3862,12 @@ bgfx::TextureHandle Resolve_Texture_Handle(TextureClass *texture)
         return bgfx::isValid(BlackTexture) ? BlackTexture : BgfxRenderer::Get_White_Texture();
     }
 
-    bgfx::TextureHandle handle = texture->Get_Bgfx_Texture();
-    if (!bgfx::isValid(handle) && !texture->Is_Initialized()) {
-        TextureLoader::Request_Foreground_Loading(texture);
-        handle = texture->Get_Bgfx_Texture();
+    if (!texture->Is_Initialized()) {
+        TextureLoader::Request_Background_Loading(texture);
+        return BgfxRenderer::Get_White_Texture();
     }
+
+    bgfx::TextureHandle handle = texture->Get_Bgfx_Texture();
     if (bgfx::isValid(handle)) {
         return handle;
     }
@@ -3843,8 +3964,8 @@ void Build_Submission_Indices(
     }
 }
 
-void Build_Transient_Vertices(
-    bgfx::TransientVertexBuffer &tvb,
+void Build_Submission_Vertices(
+    void *destination,
     const VertexBufferClass &vertex_buffer,
     unsigned vertex_buffer_offset,
     unsigned index_base_offset,
@@ -3862,13 +3983,14 @@ void Build_Transient_Vertices(
         vertex_count);
     const unsigned char *source_vertices = reinterpret_cast<const unsigned char *>(vertex_lock.Get_Vertex_Array());
 
-    std::memcpy(tvb.data, source_vertices, static_cast<size_t>(vertex_count) * fvf_size);
+    unsigned char *destination_vertices = static_cast<unsigned char *>(destination);
+    std::memcpy(destination_vertices, source_vertices, static_cast<size_t>(vertex_count) * fvf_size);
 
     if (has_diffuse) {
         const unsigned diffuse_offset = vertex_buffer.Vertex_Format_Info().Get_Diffuse_Offset();
         for (unsigned short v = 0; v < vertex_count; ++v) {
             uint32_t *color_ptr = reinterpret_cast<uint32_t *>(
-                tvb.data + static_cast<size_t>(v) * fvf_size + diffuse_offset);
+                destination_vertices + static_cast<size_t>(v) * fvf_size + diffuse_offset);
             *color_ptr = BgfxRenderer::Convert_Packed_Color(*color_ptr);
         }
     }
@@ -3877,7 +3999,7 @@ void Build_Transient_Vertices(
         const unsigned specular_offset = vertex_buffer.Vertex_Format_Info().Get_Specular_Offset();
         for (unsigned short v = 0; v < vertex_count; ++v) {
             uint32_t *color_ptr = reinterpret_cast<uint32_t *>(
-                tvb.data + static_cast<size_t>(v) * fvf_size + specular_offset);
+                destination_vertices + static_cast<size_t>(v) * fvf_size + specular_offset);
             *color_ptr = BgfxRenderer::Convert_Packed_Color(*color_ptr);
         }
     }
@@ -3956,7 +4078,7 @@ bool Submit_Classified_Draw_Internal(
     const VertexMaterialClass *material,
     const MaterialClassification &classification,
     bool receive_shadows,
-    bool cast_shadows,
+    uint8_t shadow_cascade_mask,
     bool shadow_only,
     const Matrix4 &world,
     const Matrix4 &view,
@@ -3967,6 +4089,16 @@ bool Submit_Classified_Draw_Internal(
 {
     if (!BgfxRenderer::Is_Initted() || vertex_count == 0 || polygon_count == 0) {
         return false;
+    }
+
+    const bool alpha_test_enabled = classification.frag_config[2] >= 0.0f;
+    const bool blend_blocks_shadow_cast =
+        shader.Get_Dst_Blend_Func() != ShaderClass::DSTBLEND_ZERO && !alpha_test_enabled;
+    if (!ShadowMapManager::Is_Enabled() || blend_blocks_shadow_cast) {
+        shadow_cascade_mask = 0;
+    }
+    if (shadow_only && shadow_cascade_mask == 0) {
+        return true;
     }
 
     const auto vertex_buffer_type = vertex_buffer.Type();
@@ -4012,43 +4144,35 @@ bool Submit_Classified_Draw_Internal(
         use_direct_index_buffer = true;
     }
 
-    const uint32_t available_transient_vertices = use_direct_vertex_buffer
-        ? vertex_count
-        : bgfx::getAvailTransientVertexBuffer(vertex_count, layout);
-    const uint32_t available_transient_indices = use_direct_index_buffer
-        ? submitted_index_count
-        : bgfx::getAvailTransientIndexBuffer(submitted_index_count);
-    if (available_transient_vertices < vertex_count || available_transient_indices < submitted_index_count) {
-        if (!LoggedTransientBufferExhaustion) {
-            LoggedTransientBufferExhaustion = true;
-            WWDEBUG_SAY((
-                "BgfxRenderer transient buffer exhausted: requested %u vertices/%u indices, available %u/%u\n",
-                static_cast<unsigned>(vertex_count),
-                static_cast<unsigned>(submitted_index_count),
-                static_cast<unsigned>(available_transient_vertices),
-                static_cast<unsigned>(available_transient_indices)));
-        }
-        return false;
-    }
-
     WWPerfMonClass::Record_Draw_Call();
     WWPerfMonClass::Record_Submitted_Vertex_Count(vertex_count);
     WWPerfMonClass::Record_Submitted_Index_Count(submitted_index_count);
     WWPerfMonClass::Record_Buffer_Submit(use_direct_vertex_buffer, use_direct_index_buffer);
 
-    bgfx::TransientVertexBuffer transient_vertex_buffer;
-    bgfx::TransientIndexBuffer transient_index_buffer;
+    bgfx::DynamicVertexBufferHandle stream_vertex_buffer = BGFX_INVALID_HANDLE;
+    bgfx::DynamicIndexBufferHandle stream_index_buffer = BGFX_INVALID_HANDLE;
+    uint32_t stream_first_vertex = 0;
+    uint32_t stream_first_index = 0;
     if (!use_direct_vertex_buffer) {
-        bgfx::allocTransientVertexBuffer(&transient_vertex_buffer, vertex_count, layout);
-        Build_Transient_Vertices(
-            transient_vertex_buffer, vertex_buffer,
+        stream_vertex_buffer = Allocate_Stream_Vertices(layout, vertex_count, stream_first_vertex);
+        if (!bgfx::isValid(stream_vertex_buffer)) {
+            return false;
+        }
+        const bgfx::Memory *vertex_memory = bgfx::alloc(vertex_count * layout.getStride());
+        Build_Submission_Vertices(
+            vertex_memory->data, vertex_buffer,
             vertex_buffer_offset, index_base_offset,
             min_vertex_index, vertex_count);
+        bgfx::update(stream_vertex_buffer, stream_first_vertex, vertex_memory);
     }
 
     if (!use_direct_index_buffer) {
-        bgfx::allocTransientIndexBuffer(&transient_index_buffer, submitted_index_count);
-        uint16_t *dest = reinterpret_cast<uint16_t *>(transient_index_buffer.data);
+        stream_index_buffer = Allocate_Stream_Indices(submitted_index_count, stream_first_index);
+        if (!bgfx::isValid(stream_index_buffer)) {
+            return false;
+        }
+        const bgfx::Memory *index_memory = bgfx::alloc(submitted_index_count * sizeof(uint16_t));
+        uint16_t *dest = reinterpret_cast<uint16_t *>(index_memory->data);
 
         const unsigned short *source_indices = nullptr;
         if (index_buffer_type == BUFFER_TYPE_RENDER || index_buffer_type == BUFFER_TYPE_DYNAMIC_RENDER) {
@@ -4070,11 +4194,13 @@ bool Submit_Classified_Draw_Internal(
             Build_Submission_Indices(dest, source_indices, polygon_count,
                 submitted_index_count, min_vertex_index, fill_mode, strip);
         }
+
+        bgfx::update(stream_index_buffer, stream_first_index, index_memory);
     }
 
     const bool fog_enabled = render_state != nullptr ? render_state->FogEnabled : DX8Wrapper::Get_Fog_Enable();
-    const bool has_fog = fog_enabled && classification.frag_config2[1] != 0.0f;
-    const bool has_texgen = classification.program == MeshShaderProgram::MeshTexgen;
+    const bool has_fog = !shadow_only && fog_enabled && classification.frag_config2[1] != 0.0f;
+    const bool has_texgen = !shadow_only && classification.program == MeshShaderProgram::MeshTexgen;
     const bool skinned = BgfxRenderer::Is_Skinned_Vertex_Format(vertex_buffer.Vertex_Format_Info().Get_Vertex_Format());
     const RenderVertexBufferClass *render_vertex_buffer = use_direct_vertex_buffer
         ? &static_cast<const RenderVertexBufferClass &>(vertex_buffer)
@@ -4086,71 +4212,64 @@ bool Submit_Classified_Draw_Internal(
         WWPerfMonClass::Record_Slow_Submit_Reasons(false, has_fog, has_texgen);
     }
 
-    // Bind vertex buffer
-    const Matrix4 world_transform = world.Transpose();
-    bgfx::setTransform(&world_transform[0][0]);
-    if (use_direct_index_buffer) {
-        bgfx::setVertexBuffer(0, render_vertex_buffer->Get_Bgfx_Vertex_Buffer());
-    } else if (use_direct_vertex_buffer) {
-        const uint32_t start_vertex = vertex_buffer_offset + index_base_offset + min_vertex_index;
-        bgfx::setVertexBuffer(
-            0, render_vertex_buffer->Get_Bgfx_Vertex_Buffer(),
-            start_vertex, vertex_count);
-    } else {
-        bgfx::setVertexBuffer(0, &transient_vertex_buffer);
-    }
-
-    // Bind index buffer
-    if (use_direct_index_buffer) {
-        const RenderIndexBufferClass &render_index_buffer = static_cast<const RenderIndexBufferClass &>(index_buffer);
-        bgfx::setIndexBuffer(
-            render_index_buffer.Get_Bgfx_Index_Buffer(),
-            index_buffer_offset + start_index,
-            fill_mode == FillMode::Points && strip ? source_index_count : submitted_index_count);
-    } else {
-        bgfx::setIndexBuffer(&transient_index_buffer);
-    }
-
-    // Textures
     TextureClass *stage0_texture = textures != nullptr ? textures[0] : nullptr;
     TextureClass *stage1_texture = textures != nullptr ? textures[1] : nullptr;
-    bgfx::setTexture(0, BgfxRenderer::Get_Texture0_Uniform(),
-        Resolve_Texture_Handle(stage0_texture), Resolve_Sampler_Flags(stage0_texture, 0));
-    bgfx::setTexture(1, BgfxRenderer::Get_Texture1_Uniform(),
-        Resolve_Texture_Handle(stage1_texture), Resolve_Sampler_Flags(stage1_texture, 1));
-
-    // Material classification uniforms
-    bgfx::setUniform(BgfxRenderer::Get_Frag_Config_Uniform(), classification.frag_config);
-
-    float frag_config2_copy[4];
-    std::memcpy(frag_config2_copy, classification.frag_config2, sizeof(frag_config2_copy));
-    if (!fog_enabled) {
-        frag_config2_copy[1] = 0.0f;
-    }
-    bgfx::setUniform(BgfxRenderer::Get_Frag_Config2_Uniform(), frag_config2_copy);
-
-    Apply_Fog_Uniforms(render_state);
-
-    // Per-pixel lighting uniforms (from pre-computed classification + per-mesh scene state)
-    BgfxRenderer::Apply_Lighting_Uniforms(classification, lighting, render_state);
-
-    // Bump env map matrix (dynamic, read from DX8Wrapper stage state)
-    BgfxRenderer::Apply_Bump_Env_Uniforms(classification, render_state);
-
-    if (classification.program == MeshShaderProgram::MeshTexgen) {
-        BgfxRenderer::Apply_Texgen_Uniforms(render_state);
-    }
-
     const unsigned cull_mode = render_state != nullptr
         ? render_state->CullMode
         : DX8Wrapper::Get_DX8_Render_State(D3DRS_CULLMODE);
     if (!shadow_only) {
+        // The shadow path binds its own geometry and cutout state per cascade.
+        const Matrix4 world_transform = world.Transpose();
+        bgfx::setTransform(&world_transform[0][0]);
+        if (use_direct_index_buffer) {
+            bgfx::setVertexBuffer(0, render_vertex_buffer->Get_Bgfx_Vertex_Buffer());
+        } else if (use_direct_vertex_buffer) {
+            const uint32_t start_vertex = vertex_buffer_offset + index_base_offset + min_vertex_index;
+            bgfx::setVertexBuffer(
+                0, render_vertex_buffer->Get_Bgfx_Vertex_Buffer(),
+                start_vertex, vertex_count);
+        } else {
+            bgfx::setVertexBuffer(0, stream_vertex_buffer, stream_first_vertex, vertex_count);
+        }
+
+        if (use_direct_index_buffer) {
+            const RenderIndexBufferClass &render_index_buffer = static_cast<const RenderIndexBufferClass &>(index_buffer);
+            bgfx::setIndexBuffer(
+                render_index_buffer.Get_Bgfx_Index_Buffer(),
+                index_buffer_offset + start_index,
+                fill_mode == FillMode::Points && strip ? source_index_count : submitted_index_count);
+        } else {
+            bgfx::setIndexBuffer(stream_index_buffer, stream_first_index, submitted_index_count);
+        }
+
+        bgfx::setTexture(0, BgfxRenderer::Get_Texture0_Uniform(),
+            Resolve_Texture_Handle(stage0_texture), Resolve_Sampler_Flags(stage0_texture, 0));
+        bgfx::setTexture(1, BgfxRenderer::Get_Texture1_Uniform(),
+            Resolve_Texture_Handle(stage1_texture), Resolve_Sampler_Flags(stage1_texture, 1));
+        bgfx::setUniform(BgfxRenderer::Get_Frag_Config_Uniform(), classification.frag_config);
+
+        float frag_config2_copy[4];
+        std::memcpy(frag_config2_copy, classification.frag_config2, sizeof(frag_config2_copy));
+        if (!fog_enabled) {
+            frag_config2_copy[1] = 0.0f;
+        }
+        bgfx::setUniform(BgfxRenderer::Get_Frag_Config2_Uniform(), frag_config2_copy);
+        Apply_Fog_Uniforms(render_state);
+        BgfxRenderer::Apply_Lighting_Uniforms(classification, lighting, render_state);
+        BgfxRenderer::Apply_Bump_Env_Uniforms(classification, render_state);
+        if (classification.program == MeshShaderProgram::MeshTexgen) {
+            BgfxRenderer::Apply_Texgen_Uniforms(render_state);
+        }
+
         if (skinned && !BgfxRenderer::Apply_Current_Skinning_Binding()) {
             return false;
         }
         ShadowMapManager::Bind_Shadow_Uniforms(receive_shadows);
 
-        uint16_t view_id = BgfxRenderer::Get_View_Id(view, projection);
+        const bool preserve_order =
+            shader.Get_Src_Blend_Func() != ShaderClass::SRCBLEND_ONE ||
+            shader.Get_Dst_Blend_Func() != ShaderClass::DSTBLEND_ZERO;
+        uint16_t view_id = BgfxRenderer::Get_View_Id(view, projection, preserve_order);
         BgfxRenderer::Apply_Render_State(
             shader,
             cull_mode != 0x12345678u ? cull_mode : D3DCULL_CW,
@@ -4159,24 +4278,23 @@ bool Submit_Classified_Draw_Internal(
     }
 
     // Shadow cast pass
-    const bool alpha_test_enabled = classification.frag_config[2] >= 0.0f;
-    const bool blend_blocks_shadow_cast =
-        shader.Get_Dst_Blend_Func() != ShaderClass::DSTBLEND_ZERO && !alpha_test_enabled;
-    if (cast_shadows && !blend_blocks_shadow_cast) {
+    if (shadow_cascade_mask != 0) {
         const uint32_t shadow_ib_count = fill_mode == FillMode::Points && strip ? source_index_count : submitted_index_count;
         ShadowMapManager::Submit_Shadow_Draws(
+            shadow_cascade_mask,
             vertex_buffer, vertex_buffer_offset, index_base_offset,
             min_vertex_index, vertex_count,
             index_buffer, index_buffer_offset, start_index,
             shadow_ib_count,
             use_direct_vertex_buffer, use_direct_index_buffer,
-            &transient_vertex_buffer, &transient_index_buffer,
-            world,
-            Resolve_Texture_Handle(stage0_texture),
-            Resolve_Sampler_Flags(stage0_texture, 0),
-            Resolve_Texture_Handle(stage1_texture),
-            Resolve_Sampler_Flags(stage1_texture, 1),
-            alpha_test_enabled,
+            stream_vertex_buffer, stream_first_vertex,
+            stream_index_buffer, stream_first_index,
+            world, view,
+            alpha_test_enabled ? Resolve_Texture_Handle(stage0_texture) : bgfx::TextureHandle{bgfx::kInvalidHandle},
+            alpha_test_enabled ? Resolve_Sampler_Flags(stage0_texture, 0) : 0,
+            alpha_test_enabled ? Resolve_Texture_Handle(stage1_texture) : bgfx::TextureHandle{bgfx::kInvalidHandle},
+            alpha_test_enabled ? Resolve_Sampler_Flags(stage1_texture, 1) : 0,
+            classification, render_state,
             cull_mode != 0x12345678u ? cull_mode : D3DCULL_CW);
     }
 
@@ -4241,7 +4359,7 @@ bool Submit_Current_Draw(
     submission.RenderState = &fixed_function_state;
     submission.Strip = strip;
     submission.ReceiveShadows = resolved_receive_shadows;
-    submission.CastShadows = resolved_cast_shadows;
+    submission.ShadowCascadeMask = resolved_cast_shadows ? ShadowMapManager::ALL_CASCADE_MASK : 0;
     return WW3D::Submit_Fixed_Function_Draw(submission);
 }
 } // anonymous namespace
@@ -4305,7 +4423,7 @@ bool BgfxRenderer::Submit_Classified_Draw(
     const VertexMaterialClass *material,
     const MaterialClassification &classification,
     bool receive_shadows,
-    bool cast_shadows,
+    uint8_t shadow_cascade_mask,
     bool shadow_only,
     const Matrix4 &world,
     const Matrix4 &view,
@@ -4320,14 +4438,14 @@ bool BgfxRenderer::Submit_Classified_Draw(
         start_index, polygon_count,
         min_vertex_index, vertex_count,
         textures, shader, material, classification,
-        receive_shadows, cast_shadows, shadow_only,
+        receive_shadows, shadow_cascade_mask, shadow_only,
         world, view, projection, strip, lighting, render_state);
 }
 
 bool BgfxRenderer::Init_Render_Resources()
 {
     // This layout matches the dynamic_vertex_format (XYZNDUV2) used by
-    // sorting and dynamic buffers for the transient buffer fallback path.
+    // sorting and dynamic buffers copied into the geometry streams.
     FixedFunctionLayout.begin()
         .add(bgfx::Attrib::Position, 3, bgfx::AttribType::Float)
         .add(bgfx::Attrib::Normal, 3, bgfx::AttribType::Float)
@@ -4399,6 +4517,8 @@ bool BgfxRenderer::Init_Render_Resources()
         MeshTexTransform0Uniform = bgfx::createUniform("u_meshTexTransform0", bgfx::UniformType::Mat4);
     if (!bgfx::isValid(MeshTexTransform1Uniform))
         MeshTexTransform1Uniform = bgfx::createUniform("u_meshTexTransform1", bgfx::UniformType::Mat4);
+    if (!bgfx::isValid(ShadowMaterialModelViewUniform))
+        ShadowMaterialModelViewUniform = bgfx::createUniform("u_shadowMaterialModelView", bgfx::UniformType::Mat4);
     if (!bgfx::isValid(MeshSkinPaletteUniform))
         MeshSkinPaletteUniform = bgfx::createUniform("s_skinPalette", bgfx::UniformType::Sampler);
     if (!bgfx::isValid(MeshSkinPaletteInfoUniform))
@@ -4444,23 +4564,6 @@ bool BgfxRenderer::Init_Render_Resources()
             bgfx::TextureFormat::RGBA32F,
             BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP |
                 BGFX_SAMPLER_MIN_POINT | BGFX_SAMPLER_MAG_POINT);
-        if (bgfx::isValid(SkinPaletteTexture)) {
-            std::vector<float> initial_skin_palette(
-                static_cast<size_t>(SkinPaletteWidth) * static_cast<size_t>(SkinPaletteHeight) * 4u,
-                0.0f);
-            const bgfx::Memory *initial_skin_palette_memory = bgfx::copy(
-                initial_skin_palette.data(),
-                static_cast<uint32_t>(initial_skin_palette.size() * sizeof(float)));
-            bgfx::updateTexture2D(
-                SkinPaletteTexture,
-                0,
-                0,
-                0,
-                0,
-                SkinPaletteWidth,
-                SkinPaletteHeight,
-                initial_skin_palette_memory);
-        }
     }
 
     if (!bgfx::isValid(OverlayProgram))
@@ -4479,32 +4582,34 @@ bool BgfxRenderer::Init_Render_Resources()
         MeshSkinTexgenProgram = Load_Program("vs_mesh_texgen_skin", "fs_mesh");
 
     // Initialize shadow map system
-    if (!ShadowMapManager::Is_Initted()) {
-        ShadowMapManager::Init();
-    }
+    const bool shadow_resources_ready =
+        ShadowMapManager::Is_Initted() || ShadowMapManager::Init();
 
     const bool resources_ready = bgfx::isValid(OverlayProgram)
         && bgfx::isValid(MovieYUVProgram)
         && bgfx::isValid(MeshProgram) && bgfx::isValid(MeshTexgenProgram)
         && bgfx::isValid(MeshSkinProgram) && bgfx::isValid(MeshSkinTexgenProgram)
-        && bgfx::isValid(SkinPaletteTexture);
+        && bgfx::isValid(SkinPaletteTexture)
+        && shadow_resources_ready;
     if (!resources_ready) {
         SDL_LogError(
             SDL_LOG_CATEGORY_APPLICATION,
-            "BgfxRenderer::Init_Render_Resources invalid handles overlay=%d movie=%d mesh=%d texgen=%d skin=%d skinTexgen=%d palette=%d",
+            "BgfxRenderer::Init_Render_Resources invalid handles overlay=%d movie=%d mesh=%d texgen=%d skin=%d skinTexgen=%d palette=%d shadow=%d",
             bgfx::isValid(OverlayProgram) ? 1 : 0,
             bgfx::isValid(MovieYUVProgram) ? 1 : 0,
             bgfx::isValid(MeshProgram) ? 1 : 0,
             bgfx::isValid(MeshTexgenProgram) ? 1 : 0,
             bgfx::isValid(MeshSkinProgram) ? 1 : 0,
             bgfx::isValid(MeshSkinTexgenProgram) ? 1 : 0,
-            bgfx::isValid(SkinPaletteTexture) ? 1 : 0);
+            bgfx::isValid(SkinPaletteTexture) ? 1 : 0,
+            shadow_resources_ready ? 1 : 0);
     }
     return resources_ready;
 }
 
 void BgfxRenderer::Shutdown_Render_Resources()
 {
+    Destroy_Geometry_Streams();
     // Shut down shadow map system before destroying other resources
     ShadowMapManager::Shutdown();
 
@@ -4523,6 +4628,7 @@ void BgfxRenderer::Shutdown_Render_Resources()
         if (bgfx::isValid(h)) { bgfx::destroy(h); h = BGFX_INVALID_HANDLE; }
     };
 
+    destroy_uniform(ShadowMaterialModelViewUniform);
     destroy_uniform(MeshTexTransform1Uniform);
     destroy_uniform(MeshTexTransform0Uniform);
     destroy_uniform(MeshTexTransformFlagsUniform);
@@ -4672,6 +4778,9 @@ bool BgfxRenderer::Query_Drawable_Size(void *window_handle, uint32_t &width, uin
 
 void BgfxRenderer::Apply_Clear(bool clear_color, bool clear_depth, float red, float green, float blue)
 {
+    Flush_Overlay_Submission_Queue();
+    Clear_Overlay_Submission_Queue();
+
     // A clear starts a new logical bgfx pass. Keep view IDs monotonic for the frame,
     // but stop reusing cached camera views across pass boundaries.
     Invalidate_Configured_Views();
@@ -4692,7 +4801,7 @@ void BgfxRenderer::Apply_Clear(bool clear_color, bool clear_depth, float red, fl
         | (static_cast<uint32_t>(clear_b) << 8)
         | 0xffu;
 
-    const uint16_t clear_view_id = Acquire_View();
+    const uint16_t clear_view_id = Acquire_View(bgfx::ViewMode::Sequential, "Clear");
     bgfx::setViewClear(clear_view_id, clear_flags, clear_rgba, 1.0f, 0);
     bgfx::setViewFrameBuffer(clear_view_id, Get_Current_Frame_Buffer());
     bgfx::setViewRect(

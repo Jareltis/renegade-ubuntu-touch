@@ -11,6 +11,10 @@
 // receivers.
 uniform highp mat4 u_shadowLightViewProj[3];
 
+// u_shadowConfig.w is the per-draw receiver enable. Declaring it in the
+// shared block lets non-receivers skip all three vertex projections.
+uniform highp vec4 u_shadowConfig;
+
 // GLSL ES 1.00 (WebGL 1.0) Appendix A forbids dynamic indexing of uniform
 // arrays in fragment shaders outside of constant-index-expressions and
 // loop-indices. Even on WebGL 2 some drivers downgrade dynamic-indexed

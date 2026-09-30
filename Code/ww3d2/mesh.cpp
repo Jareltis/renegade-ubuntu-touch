@@ -201,7 +201,7 @@ bool Submit_Fixed_Function_Draw(
 	submission.RenderState = render_state;
 	submission.Strip = strip;
 	submission.ReceiveShadows = receive_shadows;
-	submission.CastShadows = cast_shadows;
+	submission.ShadowCascadeMask = cast_shadows ? ShadowMapManager::ALL_CASCADE_MASK : 0;
 	return WW3D::Submit_Fixed_Function_Draw(submission);
 }
 
@@ -859,12 +859,17 @@ void MeshClass::Render(RenderInfoClass & rinfo)
 	if (Is_Not_Hidden_At_All() == false && !Casts_Hidden_Shadow()) {
 		return;
 	}
+	const bool shadow_cast_only = rinfo.Is_Shadow_Cast_Only();
+	if (shadow_cast_only) {
+		Set_Lighting_Environment(NULL);
+		Set_Lighting_Submission(NULL);
+	}
 
 	// If static sort lists are enabled and this mesh has a sort level, put it on the list instead
 	// of rendering it.
 	unsigned int sort_level = (unsigned int)Model->Get_Sort_Level();
 
-	if (WW3D::Are_Static_Sort_Lists_Enabled() && sort_level != SORT_LEVEL_NONE) {
+	if (!shadow_cast_only && WW3D::Are_Static_Sort_Lists_Enabled() && sort_level != SORT_LEVEL_NONE) {
 
 		WW3D::Add_To_Static_Sort_List(this, sort_level);
 
@@ -880,7 +885,7 @@ void MeshClass::Render(RenderInfoClass & rinfo)
 		** Plug in the lighting environment unless we arrived here as part of the static
 		** sorting system being flushed
 		*/
-		if (WW3D::Are_Static_Sort_Lists_Enabled()) {
+		if (!shadow_cast_only && WW3D::Are_Static_Sort_Lists_Enabled()) {
 			Set_Lighting_Environment(rinfo.light_environment);
 			Set_Lighting_Submission(rinfo.lighting_submission);
 		}
@@ -890,7 +895,9 @@ void MeshClass::Render(RenderInfoClass & rinfo)
 			CollisionMath::Overlap_Test(frustum,Get_Bounding_Box()) != CollisionMath::OUTSIDE;
 		const bool needs_shadow_submission =
 			(Model->Get_Flag(MeshGeometryClass::SKIN) == 0) &&
-			ShadowMapManager::Intersects_Shadow_Cascades(Get_Bounding_Sphere());
+			ShadowMapManager::Get_Cascade_Mask(Get_Bounding_Sphere()) != 0;
+		const bool shadow_only = shadow_cast_only || !Is_Not_Hidden_At_All() ||
+			(Model->Get_Flag(MeshGeometryClass::SKIN) == 0 && !inside_main_frustum);
 
 		if (	Model->Get_Flag(MeshGeometryClass::SKIN) ||
 				inside_main_frustum ||
@@ -926,7 +933,7 @@ void MeshClass::Render(RenderInfoClass & rinfo)
 			}
 			
 			if (render_base_passes) {
-				rendered_something = TheDX8MeshRenderer.Queue_Base_Passes(this);
+				rendered_something = TheDX8MeshRenderer.Queue_Base_Passes(this,shadow_only);
 			}
 
 			/*
@@ -940,7 +947,7 @@ void MeshClass::Render(RenderInfoClass & rinfo)
 			/*
 			** If we have a decal mesh, link it into the mesh rendering system
 			*/
-			if (	(DecalMesh != NULL) && 
+			if (	!shadow_only && (DecalMesh != NULL) && 
 					((rinfo.Current_Override_Flags() & RenderInfoClass::RINFO_OVERRIDE_ADDITIONAL_PASSES_ONLY) == 0))
 			{
 				const SphereClass & ws_sphere = Get_Bounding_Sphere();

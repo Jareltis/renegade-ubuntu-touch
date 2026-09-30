@@ -523,10 +523,6 @@
             } else {
               setStatus('');
             }
-          },
-          onFullScreen: function (isFs) {
-            // Let SDL/emscripten's internal fullscreen path share our resize code.
-            resizeToViewport();
           }
         };
         Module.raSoftKeyboard = raSoftKeyboard;

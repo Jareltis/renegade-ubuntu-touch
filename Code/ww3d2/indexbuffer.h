@@ -115,7 +115,7 @@ protected:
 
 
 // Ordinary dynamic index data is staged in CPU memory until the renderer copies
-// it into bgfx transient buffers at submit time. Sorted translucent paths keep
+// it into reusable bgfx geometry streams at submit time. Sorted translucent paths keep
 // their dedicated CPU-resident sorting buffers.
 class DynamicIBAccessClass
 {
