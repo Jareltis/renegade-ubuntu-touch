@@ -282,8 +282,12 @@ validation layer during X-server teardown. A fresh retained display allowed
 normal tutorial/save/load/client exit with no reported game-code ASAN/UBSAN
 error. The X-server teardown event is not presented as a clean sanitizer run.
 
-Loading-screen white fallback, foreground texture policy, decoding, and GPU
-upload scheduling remain renderer concerns described in the saved plan. This
+The subsequent loading-screen fix is in the shared menu-backdrop renderer:
+its model textures finish foreground loading before drawing, including after
+level loading invalidates textures and suspends the background queue. Early
+native screenshots and cold/cached browser recordings show the background on
+the first visible loading frame, without the previous white phase. World-texture
+decoding and GPU upload scheduling remain separate renderer concerns; this
 filesystem integration does not claim to eliminate every cold-load texture
 delay. The asynchronous engine rewrite and completion-batch optimization are
 not needed by the chosen synchronous FileClass integration and were not added.

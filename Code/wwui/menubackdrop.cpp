@@ -42,6 +42,8 @@
 #include "render2d.h"
 #include "light.h"
 #include "hanim.h"
+#include "matinfo.h"
+#include "textureloader.h"
 
 namespace {
 
@@ -57,6 +59,29 @@ float Convert_Horizontal_To_Vertical_Fov (float hfov, float aspect)
 float Convert_Vertical_To_Horizontal_Fov (float vfov, float aspect)
 {
 	return 2.0F * WWMath::Atan (tan (vfov * 0.5F) * aspect);
+}
+
+void Load_Backdrop_Textures (RenderObjClass *model)
+{
+	MaterialInfoClass *materials = model->Get_Material_Info();
+	if (materials != NULL) {
+		for (int i = 0; i < materials->Texture_Count(); ++i) {
+			TextureClass *texture = materials->Peek_Texture(i);
+			if (texture != NULL && !texture->Is_Initialized()) {
+				TextureLoader::Request_Foreground_Loading(texture);
+			}
+		}
+		materials->Release_Ref();
+	}
+
+	const int subobject_count = model->Get_Num_Sub_Objects();
+	for (int i = 0; i < subobject_count; ++i) {
+		RenderObjClass *subobject = model->Get_Sub_Object(i);
+		if (subobject != NULL) {
+			Load_Backdrop_Textures(subobject);
+			subobject->Release_Ref();
+		}
+	}
 }
 
 }
@@ -147,6 +172,12 @@ void
 MenuBackDropClass::Render (void)
 {
 	Update_Camera_View_Plane ();
+
+	// Backdrops must be complete on their first draw, even after level loading
+	// invalidates textures and suspends the background texture queue.
+	if (Model != NULL) {
+		Load_Backdrop_Textures(Model);
+	}
 
 	//
 	//	Simple render the scene
