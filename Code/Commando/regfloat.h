@@ -43,6 +43,8 @@ class cRegistryFloat
 
 	private:
 
+      void Load();
+
       float	Value;
       char	RegistryLocation[400];
       char	KeyName[100];

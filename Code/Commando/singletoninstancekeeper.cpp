@@ -107,9 +107,6 @@ SingletonInstanceKeeperClass::SingletonInstanceKeeperClass (void)	:
 	AppMutex (NULL),
 	AutoPlayMutex (NULL)
 {
-	if (AutoRestart.Get_Restart_Flag()) {
-		AllowMultipleInstances = true;
-	}
 	return;
 }
 
@@ -142,6 +139,10 @@ bool
 SingletonInstanceKeeperClass::Verify_Safe_To_Execute (void)
 {
 	bool retval = false;
+	// Configuration storage is ready when the SDL entrypoint performs this check.
+	if (AutoRestart.Get_Restart_Flag()) {
+		AllowMultipleInstances = true;
+	}
 
 	//
 	// Create a mutex with a unique name to Renegade in order to determine if

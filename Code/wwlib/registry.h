@@ -54,6 +54,8 @@ class INIClass;
 class	RegistryClass {
 public:
 	static bool Exists(const char* sub_key);
+	static void Load_After_Files_Ready(void *setting, void (*load)(void *));
+	static void Load_Startup_Settings();
 
 	// Constructor & Destructor
 	RegistryClass( const char * sub_key, bool create = true );

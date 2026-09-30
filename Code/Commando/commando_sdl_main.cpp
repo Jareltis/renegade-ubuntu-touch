@@ -25,6 +25,7 @@
 #include "renegadedialogmgr.h"
 #include "singletoninstancekeeper.h"
 #include "useroptions.h"
+#include "assetstatus.h"
 #include "win.h"
 #include "wwperfmon.h"
 #include "../compat/dinput.h"
@@ -631,6 +632,20 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[])
     SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
 
     const std::string command_line = Build_Command_Line(argc, argv);
+
+
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) {
+        std::cerr << "SDL_Init failed: " << SDL_GetError() << '\n';
+        app->exit_code = EXIT_FAILURE;
+        return Get_App_Result_From_Exit_Code(app->exit_code);
+    }
+
+    if (!renegade_osdep::Initialize_Game_Files(cUserOptions::Get_Game_Data_Directory())) {
+        std::cerr << "SDL_emfs initialization failed: " << SDL_GetError() << '\n';
+        app->exit_code = EXIT_FAILURE;
+        return Get_App_Result_From_Exit_Code(app->exit_code);
+    }
+
     if (!cUserOptions::Parse_Command_Line(command_line.c_str())) {
         app->exit_code = EXIT_FAILURE;
         return Get_App_Result_From_Exit_Code(app->exit_code);
@@ -638,12 +653,6 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[])
 
     if (!app->instance_keeper.Verify_Safe_To_Execute()) {
         app->exit_code = EXIT_SUCCESS;
-        return Get_App_Result_From_Exit_Code(app->exit_code);
-    }
-
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) {
-        std::cerr << "SDL_Init failed: " << SDL_GetError() << '\n';
-        app->exit_code = EXIT_FAILURE;
         return Get_App_Result_From_Exit_Code(app->exit_code);
     }
 
@@ -797,5 +806,7 @@ void SDL_AppQuit(void *appstate, SDL_AppResult result)
         app->window = nullptr;
     }
 
+    if (renegade_osdep::Game_File_Context()) AssetStatusClass::Peek_Instance()->Write_Report();
+    renegade_osdep::Shutdown_Game_Files();
     delete app;
 }

@@ -119,11 +119,7 @@ SkinPackageMgrClass::Shutdown (void)
 void
 SkinPackageMgrClass::Build_List (void)
 {
-	char search_root[MAX_PATH] = {};
-	if (::GetCurrentDirectory(sizeof(search_root), search_root) == 0) {
-		return;
-	}
-
+	const char *search_root = "";
 	std::vector<std::string> entries;
 	if (!renegade_osdep::Collect_Directory_Entries(search_root, entries)) {
 		return;

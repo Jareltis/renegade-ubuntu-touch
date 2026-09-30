@@ -240,27 +240,7 @@ bool Evaluate_Expression(const std::string &expression, const std::unordered_map
 
 std::string Find_Project_File(const char *relative_path)
 {
-	char current_path[MAX_PATH] = {};
-	if (::GetCurrentDirectory(sizeof(current_path), current_path) == 0) {
-		return {};
-	}
-
-	std::string current = current_path;
-	while (!current.empty()) {
-		const std::string candidate = renegade_osdep::Join_Path(current, relative_path);
-		if (renegade_osdep::Path_Is_Regular_File(candidate)) {
-			return candidate;
-		}
-
-		const std::string parent = renegade_osdep::Get_Parent_Path(current);
-		if (parent.empty() || parent == current) {
-			break;
-		}
-
-		current = parent;
-	}
-
-	return {};
+	return renegade_osdep::Path_Is_Regular_File(relative_path) ? relative_path : std::string();
 }
 
 const std::unordered_map<std::string, int> &Get_Defines()

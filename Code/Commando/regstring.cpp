@@ -50,13 +50,20 @@ cRegistryString::cRegistryString(LPCSTR registry_location, LPCSTR key_name,
       strcpy(RegistryLocation, registry_location);
       strcpy(KeyName, key_name);
 
-	   RegistryClass * registry = new RegistryClass(RegistryLocation);
-	   WWASSERT(registry != NULL && registry->Is_Valid());
-		registry->Get_String(KeyName, Value, sizeof(Value), default_value);
-   	delete registry;
-
-      Set(Value);
+strcpy(Value, default_value);
+   RegistryClass::Load_After_Files_Ready(this, [](void *setting) {
+      static_cast<cRegistryString *>(setting)->Load();
+   });
    }
+}
+
+//-----------------------------------------------------------------------------
+void cRegistryString::Load()
+{
+   RegistryClass registry(RegistryLocation);
+   char value[sizeof(Value)];
+   registry.Get_String(KeyName, value, sizeof(value), Value);
+   Set(value);
 }
 
 //-----------------------------------------------------------------------------

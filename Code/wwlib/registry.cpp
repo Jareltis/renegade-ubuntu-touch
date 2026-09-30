@@ -20,6 +20,13 @@ namespace
 {
 	using RegistrySection = std::map<std::string, std::string>;
 	using RegistryDocument = std::map<std::string, RegistrySection>;
+	RegistryDocument *StartupDocument = nullptr;
+
+	std::vector<std::pair<void *, void (*)(void *)>> &Startup_Loads()
+	{
+		static std::vector<std::pair<void *, void (*)(void *)>> loads;
+		return loads;
+	}
 
 	std::mutex & Registry_Mutex()
 	{
@@ -29,15 +36,7 @@ namespace
 
 	std::string Registry_Storage_File()
 	{
-		char * pref_path = SDL_GetPrefPath("Electronic Arts", "Renegade");
-		if (pref_path == nullptr) {
-			return "renegade_registry.ini";
-		}
-
-		std::string result(pref_path);
-		SDL_free(pref_path);
-		result += "registry_store.ini";
-		return result;
+		return "registry_store.ini";
 	}
 
 	std::string Trim(const std::string & value)
@@ -138,6 +137,7 @@ namespace
 
 	RegistryDocument Load_Document()
 	{
+		if (StartupDocument) return *StartupDocument;
 		RegistryDocument document;
 		const std::string storage_file = Registry_Storage_File();
 		SDL_IOStream * input = renegade_osdep::Open_C_File(storage_file.c_str(), "rt");
@@ -176,6 +176,10 @@ namespace
 
 	void Save_Document(const RegistryDocument & document)
 	{
+		if (StartupDocument) {
+			*StartupDocument = document;
+			return;
+		}
 		const std::string storage_file = Registry_Storage_File();
 		SDL_IOStream * output = renegade_osdep::Open_C_File(storage_file.c_str(), "wt");
 		if (output == nullptr) {
@@ -411,6 +415,22 @@ namespace
 		}
 		buffer[output_index] = 0;
 	}
+}
+
+void RegistryClass::Load_After_Files_Ready(void *setting, void (*load)(void *))
+{
+	if (renegade_osdep::Game_File_Context()) load(setting);
+	else Startup_Loads().emplace_back(setting, load);
+}
+
+void RegistryClass::Load_Startup_Settings()
+{
+	RegistryDocument document = Load_Document();
+	StartupDocument = &document;
+	for (const auto &entry : Startup_Loads()) entry.second(entry.first);
+	Startup_Loads().clear();
+	StartupDocument = nullptr;
+	Save_Document(document);
 }
 
 bool RegistryClass::Exists(const char * sub_key)

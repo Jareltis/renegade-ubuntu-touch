@@ -257,7 +257,7 @@ InputConfigMgrClass::Delete_Configuration (int index)
 	//
 	//	Delete the configuration file
 	//
-	::DeleteFile (full_path);
+	::Renegade_DeleteFile(full_path);
 
 	//
 	//	Now remove this entry from the list
@@ -450,7 +450,7 @@ InputConfigMgrClass::Get_Unique_Config_Filename (StringClass &filename)
 		//
 		full_path.Format ("%s\\%s", config_path.Peek_Buffer(), filename.Peek_Buffer());
 
-	} while (::GetFileAttributes (full_path) != 0xFFFFFFFF);
+	} while (::Renegade_GetFileAttributes(full_path) != 0xFFFFFFFF);
 
 	return ;
 }
@@ -688,23 +688,5 @@ InputConfigMgrClass::Load_Variables (ChunkLoadClass &cload)
 void
 InputConfigMgrClass::Get_Config_Path (StringClass &full_path)
 {
-	//
-	//	Lookup the path of the executable
-	//
-	char path[MAX_PATH] = { 0 };
-	::GetModuleFileName (NULL, path, sizeof (path));
-
-	//
-	//	Strip off the filename
-	//
-	char *filename_portion = ::strrchr (path, '\\');
-	if (filename_portion != NULL) {
-		filename_portion[0] = 0;
-	}
-
-	//
-	//	Build the full path from the EXE's directory
-	//
-	full_path.Format ("%s\\data\\config", path);
-	return ;
+	full_path = "Data/config";
 }

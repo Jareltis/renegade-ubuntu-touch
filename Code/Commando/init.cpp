@@ -148,213 +148,6 @@ const char *	SAVE_SUBDIRECTORY			= "DATA\\SAVE\\";
 const char *	CONFIG_SUBDIRECTORY		= "DATA\\CONFIG\\";
 const char *	MOVIES_SUBDIRECTORY		= "DATA\\MOVIES\\";
 
-namespace
-{
-struct GameDataSearchCandidate
-{
-	const char *Label = NULL;
-	std::string Path;
-};
-
-struct GameDataDirectories
-{
-	bool Found = false;
-	std::string SourceLabel;
-	std::string Root;
-	std::string Data;
-	std::string Save;
-	std::string Config;
-	std::string Movies;
-	std::string RootMixPattern;
-	std::string DataMixPattern;
-};
-
-char To_Lower_ASCII(char ch)
-{
-	return static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-}
-
-bool Equals_Ignore_Case(std::string_view lhs, std::string_view rhs)
-{
-	if (lhs.size() != rhs.size()) {
-		return false;
-	}
-
-	for (std::size_t index = 0; index < lhs.size(); ++index) {
-		if (To_Lower_ASCII(lhs[index]) != To_Lower_ASCII(rhs[index])) {
-			return false;
-		}
-	}
-
-	return true;
-}
-
-std::string Ensure_Trailing_Path_Separator(std::string path)
-{
-	if (!path.empty() && !renegade_osdep::Is_Path_Separator(path[path.size() - 1])) {
-		path += '/';
-	}
-
-	return path;
-}
-
-std::string Resolve_Existing_Or_Normalized_Path(const std::string &path)
-{
-	std::string resolved_path;
-	if (renegade_osdep::Resolve_Existing_Path(path.c_str(), resolved_path)) {
-		return renegade_osdep::Trim_Trailing_Path_Separators(resolved_path);
-	}
-
-	return renegade_osdep::Trim_Trailing_Path_Separators(renegade_osdep::Normalize_Path(path.c_str()));
-}
-
-std::string Current_Working_Directory_Path(void)
-{
-	char *current_directory = SDL_GetCurrentDirectory();
-	if (current_directory == NULL || current_directory[0] == 0) {
-		if (current_directory != NULL) {
-			SDL_free(current_directory);
-		}
-
-		return Resolve_Existing_Or_Normalized_Path(".");
-	}
-
-	std::string path = Resolve_Existing_Or_Normalized_Path(current_directory);
-	SDL_free(current_directory);
-	return path;
-}
-
-std::string Executable_Directory_Path(void)
-{
-	char path[MAX_PATH] = { 0 };
-	if (::GetModuleFileName(NULL, path, sizeof(path)) == 0 || path[0] == 0) {
-		return std::string();
-	}
-
-	return Resolve_Existing_Or_Normalized_Path(renegade_osdep::Get_Parent_Path(path).c_str());
-}
-
-bool Has_Core_Data_Files(const std::string &root_path)
-{
-	const std::string data_path = renegade_osdep::Join_Path(root_path, "Data");
-	return renegade_osdep::Path_Exists(renegade_osdep::Join_Path(data_path, "Always2.dat"))
-		&& renegade_osdep::Path_Exists(renegade_osdep::Join_Path(data_path, "always.dbs"))
-		&& renegade_osdep::Path_Exists(renegade_osdep::Join_Path(data_path, "always.dat"));
-}
-
-bool Has_Data_Directory(const std::string &root_path)
-{
-	return renegade_osdep::Path_Is_Directory(renegade_osdep::Join_Path(root_path, "Data"));
-}
-
-void Populate_Game_Data_Directories(const std::string &root_path, const char *source_label, GameDataDirectories &directories)
-{
-	const std::string resolved_root = Resolve_Existing_Or_Normalized_Path(root_path);
-	const std::string resolved_data = Resolve_Existing_Or_Normalized_Path(renegade_osdep::Join_Path(resolved_root, "Data"));
-	const std::string resolved_save = Resolve_Existing_Or_Normalized_Path(renegade_osdep::Join_Path(resolved_data, "save"));
-	const std::string resolved_config = Resolve_Existing_Or_Normalized_Path(renegade_osdep::Join_Path(resolved_data, "config"));
-	const std::string resolved_movies = Resolve_Existing_Or_Normalized_Path(renegade_osdep::Join_Path(resolved_data, "Movies"));
-
-	directories.SourceLabel = (source_label != NULL) ? source_label : "";
-	directories.Root = Ensure_Trailing_Path_Separator(resolved_root);
-	directories.Data = Ensure_Trailing_Path_Separator(resolved_data);
-	directories.Save = Ensure_Trailing_Path_Separator(resolved_save);
-	directories.Config = Ensure_Trailing_Path_Separator(resolved_config);
-	directories.Movies = Ensure_Trailing_Path_Separator(resolved_movies);
-	directories.RootMixPattern = renegade_osdep::Join_Path(resolved_root, "*.mix");
-	directories.DataMixPattern = renegade_osdep::Join_Path(resolved_data, "*.mix");
-}
-
-void Append_Search_Candidate(std::vector<GameDataSearchCandidate> &candidates, const char *label, const std::string &path)
-{
-	if (path.empty()) {
-		return;
-	}
-
-	const std::string normalized_path = Resolve_Existing_Or_Normalized_Path(path);
-	for (const GameDataSearchCandidate &candidate : candidates) {
-		if (candidate.Path == normalized_path) {
-			return;
-		}
-	}
-
-	GameDataSearchCandidate candidate;
-	candidate.Label = label;
-	candidate.Path = normalized_path;
-	candidates.push_back(candidate);
-}
-
-void Append_Root_Candidate(std::vector<std::string> &root_candidates, const std::string &path)
-{
-	if (path.empty()) {
-		return;
-	}
-
-	const std::string normalized_path = Resolve_Existing_Or_Normalized_Path(path);
-	for (const std::string &candidate : root_candidates) {
-		if (candidate == normalized_path) {
-			return;
-		}
-	}
-
-	root_candidates.push_back(normalized_path);
-}
-
-GameDataDirectories Resolve_Game_Data_Directories(void)
-{
-	std::vector<GameDataSearchCandidate> candidates;
-	if (const char *command_line_directory = cUserOptions::Get_Game_Data_Directory();
-		command_line_directory != NULL && command_line_directory[0] != 0) {
-		Append_Search_Candidate(candidates, "command-line switch", command_line_directory);
-	}
-	Append_Search_Candidate(candidates, "current working directory", Current_Working_Directory_Path());
-	Append_Search_Candidate(candidates, "executable directory", Executable_Directory_Path());
-
-	for (const GameDataSearchCandidate &candidate : candidates) {
-		std::vector<std::string> root_candidates;
-		Append_Root_Candidate(root_candidates, candidate.Path);
-		if (Equals_Ignore_Case(renegade_osdep::Get_Filename_Part(candidate.Path), "Data")) {
-			Append_Root_Candidate(root_candidates, renegade_osdep::Get_Parent_Path(candidate.Path));
-		}
-
-		for (const std::string &root_candidate : root_candidates) {
-			if (!Has_Data_Directory(root_candidate) || !Has_Core_Data_Files(root_candidate)) {
-				continue;
-			}
-
-			GameDataDirectories directories;
-			directories.Found = true;
-			Populate_Game_Data_Directories(root_candidate, candidate.Label, directories);
-			renegade_osdep::Set_Compatibility_Path_Fallback_Root(directories.Root.c_str());
-			std::printf("Game data root: %s (%s)\n", directories.Root.c_str(), directories.SourceLabel.c_str());
-			return directories;
-		}
-	}
-
-	GameDataDirectories fallback_directories;
-	if (!candidates.empty()) {
-		Populate_Game_Data_Directories(candidates.front().Path, candidates.front().Label, fallback_directories);
-	} else {
-		Populate_Game_Data_Directories(Current_Working_Directory_Path(), "current working directory", fallback_directories);
-	}
-
-	std::fprintf(stderr, "Game data root not found; searched in this order:\n");
-	for (const GameDataSearchCandidate &candidate : candidates) {
-		std::fprintf(stderr, "  %s: %s\n", candidate.Label, candidate.Path.c_str());
-	}
-	std::fprintf(stderr, "Falling back to: %s\n", fallback_directories.Root.c_str());
-	renegade_osdep::Set_Compatibility_Path_Fallback_Root(fallback_directories.Root.c_str());
-	return fallback_directories;
-}
-
-const GameDataDirectories &Get_Game_Data_Directories(void)
-{
-	static const GameDataDirectories directories = Resolve_Game_Data_Directories();
-	return directories;
-}
-}
-
-
 #define	STRINGS_FILENAME					"STRINGS.TDB"
 #define	CONV_DB_FILENAME					"CONV10.CDB"
 
@@ -444,20 +237,11 @@ void Append_To_Assert_History(const char * message)
 	//
 	// File size
 	//
-	HANDLE hfile = ::CreateFile(full_filename, 0, 0, NULL, OPEN_EXISTING, 0L, NULL);
-	if (hfile != INVALID_HANDLE_VALUE)
-	{
-		uint32_t file_size = ::GetFileSize(hfile, NULL);
-		::CloseHandle(hfile);
-		::sprintf(line, "Filesize:   %d\n", file_size);
-		renegade_osdep::Write_C_File(file, line, ::strlen(line));
-	}
-
-	//
-	// The assert message itself
-	//
-	::sprintf(line, "Assert:     %s\n", message);
-	renegade_osdep::Write_C_File(file, line, ::strlen(line));
+	SDL_PathInfo executable_info = {};
+    if (SDL_GetPathInfo(full_filename, &executable_info)) {
+        ::sprintf(line, "Filesize:   %llu\n", static_cast<unsigned long long>(executable_info.size));
+        renegade_osdep::Write_C_File(file, line, ::strlen(line));
+    }
 
 	renegade_osdep::Close_C_File(file);
 }
@@ -653,15 +437,15 @@ static void Add_Mix_File_Factories(FileFactoryListClass &factory_list, FileFacto
 	WIN32_FIND_DATA find_info = { 0 };
 	int32_t keep_going = TRUE;
 	HANDLE file_find = NULL;
-	for (file_find = ::FindFirstFile(pattern, &find_info);
+	for (file_find = ::Renegade_FindFirstFile(pattern, &find_info);
 		 (file_find != INVALID_HANDLE_VALUE) && keep_going;
-		  keep_going = ::FindNextFile(file_find, &find_info))
+		  keep_going = ::Renegade_FindNextFile(file_find, &find_info))
 	{
 		factory_list.Add_FileFactory(new MixFileFactoryClass(find_info.cFileName, base_factory), find_info.cFileName);
 	}
 
 	if (file_find != INVALID_HANDLE_VALUE) {
-		::FindClose(file_find);
+		::Renegade_FindClose(file_find);
 	}
 }
 
@@ -748,30 +532,29 @@ bool Load_Renegade_Conversation_Database(void)
 */
 void	Construct_Directory_Structure(void)
 {
-	const GameDataDirectories &directories = Get_Game_Data_Directories();
-	const std::string data_dir = renegade_osdep::Trim_Trailing_Path_Separators(directories.Data);
-	const std::string save_dir = renegade_osdep::Trim_Trailing_Path_Separators(directories.Save);
-	const std::string config_dir = renegade_osdep::Trim_Trailing_Path_Separators(directories.Config);
+	const std::string data_dir = "Data";
+	const std::string save_dir = "Data/save";
+	const std::string config_dir = "Data/config";
 
 	//
 	//	Create the data directory if necessary
 	//
-	if (GetFileAttributes (data_dir.c_str()) == 0xFFFFFFFF) {
-		::CreateDirectory (data_dir.c_str(), NULL);
+	if (Renegade_GetFileAttributes(data_dir.c_str()) == 0xFFFFFFFF) {
+		::Renegade_CreateDirectory(data_dir.c_str(), NULL);
 	}
 
 	//
 	//	Create the save directory if necessary
 	//
-	if (GetFileAttributes (save_dir.c_str()) == 0xFFFFFFFF) {
-		::CreateDirectory (save_dir.c_str(), NULL);
+	if (Renegade_GetFileAttributes(save_dir.c_str()) == 0xFFFFFFFF) {
+		::Renegade_CreateDirectory(save_dir.c_str(), NULL);
 	}
 
 	//
 	//	Create the config directory if necessary
 	//
-	if (GetFileAttributes (config_dir.c_str()) == 0xFFFFFFFF) {
-		::CreateDirectory (config_dir.c_str(), NULL);
+	if (Renegade_GetFileAttributes(config_dir.c_str()) == 0xFFFFFFFF) {
+		::Renegade_CreateDirectory(config_dir.c_str(), NULL);
 	}
 
 
@@ -780,15 +563,15 @@ void	Construct_Directory_Structure(void)
 
 static bool Verify_Log_Directory(const StringClass& folder)
 {
-	if (GetFileAttributes(folder)!=0xffffffff) return true;
+	if (Renegade_GetFileAttributes(folder)!=0xffffffff) return true;
 	//HANDLE file;
-	//file = CreateFile(folder, 0, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+	//file = Renegade_CreateFile(folder, 0, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
 	//if (file!=INVALID_HANDLE_VALUE) {
-	//	CloseHandle(file);
+	//	Renegade_CloseHandle(file);
 	//	return true;
 	//}
 
-	if (CreateDirectory(folder,NULL)) {
+	if (Renegade_CreateDirectory(folder,NULL)) {
 		return true;
 	}
 	if (GetLastError() == ERROR_ALREADY_EXISTS) {
@@ -807,9 +590,9 @@ static bool Create_Log_File_Name(const StringClass& folder, StringClass& filenam
 	for (int i=0;i<999;++i) {
 		HANDLE file;
 		filename.Format("%s\\%3.3d%s",(const char *)folder,i,(const char *)original);
-		file = CreateFile(filename, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+		file = Renegade_CreateFile(filename, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
 		if (file!=INVALID_HANDLE_VALUE) {
-			CloseHandle(file);
+			Renegade_CloseHandle(file);
 			return true;
 		}
 	}
@@ -826,15 +609,15 @@ static void Copy_Log(const StringClass& folder,const char* filename,bool use_num
 			if (Create_Log_File_Name(folder,log_file_name,use_numbering)) {
 				uint32_t written;
 				HANDLE file;
-				file = CreateFile(log_file_name, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+				file = Renegade_CreateFile(log_file_name, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
 				if (INVALID_HANDLE_VALUE != file) {
 					raw_log_file.Open();
 					uint8_t* memory=new uint8_t[size];
 					raw_log_file.Read(memory,size);
 					raw_log_file.Close();
-					WriteFile(file, memory, size, &written, NULL);
+					Renegade_WriteFile(file, memory, size, &written, NULL);
 					delete[] memory;
-					CloseHandle(file);
+					Renegade_CloseHandle(file);
 				}
 			}
 		}
@@ -1046,20 +829,19 @@ bool Game_Init(void)
 
 	Get_Version_Number(NULL, NULL);
 
-	const GameDataDirectories &game_data_directories = Get_Game_Data_Directories();
 
 	// setup Writing Factory
-	RenegadeWritingFileFactory.Set_Sub_Directory( game_data_directories.Data.c_str() );
+	RenegadeWritingFileFactory.Set_Sub_Directory( DATA_SUBDIRECTORY );
 	_TheWritingFileFactory = &RenegadeWritingFileFactory;
 
-	RenegadeBaseFileFactory.Set_Sub_Directory( game_data_directories.Data.c_str() );
-	RenegadeBaseFileFactory.Append_Sub_Directory( game_data_directories.Save.c_str() );
-	RenegadeBaseFileFactory.Append_Sub_Directory( game_data_directories.Config.c_str() );
-	RenegadeRootFileFactory.Set_Sub_Directory( game_data_directories.Root.c_str() );
+	RenegadeBaseFileFactory.Set_Sub_Directory( DATA_SUBDIRECTORY );
+	RenegadeBaseFileFactory.Append_Sub_Directory( SAVE_SUBDIRECTORY );
+	RenegadeBaseFileFactory.Append_Sub_Directory( CONFIG_SUBDIRECTORY );
+	RenegadeRootFileFactory.Set_Sub_Directory( "" );
 
-	_TheSimpleFileFactory->Set_Sub_Directory( game_data_directories.Data.c_str() );
-	_TheSimpleFileFactory->Append_Sub_Directory( game_data_directories.Save.c_str() );
-	_TheSimpleFileFactory->Append_Sub_Directory( game_data_directories.Config.c_str() );
+	_TheSimpleFileFactory->Set_Sub_Directory( DATA_SUBDIRECTORY );
+	_TheSimpleFileFactory->Append_Sub_Directory( SAVE_SUBDIRECTORY );
+	_TheSimpleFileFactory->Append_Sub_Directory( CONFIG_SUBDIRECTORY );
 
 	_TheSimpleFileFactory->Set_Strip_Path( true );
 
@@ -1072,8 +854,8 @@ bool Game_Init(void)
 	//
 	//	Search for all mix files in the data directory
 	//
-	Add_Mix_File_Factories(_RenegadeFileFactory, &RenegadeBaseFileFactory, game_data_directories.DataMixPattern.c_str());
-	Add_Mix_File_Factories(_RenegadeFileFactory, &RenegadeRootFileFactory, game_data_directories.RootMixPattern.c_str());
+	Add_Mix_File_Factories(_RenegadeFileFactory, &RenegadeBaseFileFactory, "Data/*.mix");
+	Add_Mix_File_Factories(_RenegadeFileFactory, &RenegadeRootFileFactory, "*.mix");
 
 	_TheFileFactory = &_RenegadeFileFactory;
 

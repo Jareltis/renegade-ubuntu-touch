@@ -10,3 +10,6 @@
 [submodule "external/stb"]
 	path = external/stb
 	url = https://github.com/nothings/stb
+[submodule "external/SDL_emfs"]
+	path = external/SDL_emfs
+	url = https://thegitea.lousy.ddnss.org/lousy/SDL_emfs.git

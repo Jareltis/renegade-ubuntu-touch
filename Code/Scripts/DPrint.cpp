@@ -57,11 +57,7 @@ namespace
 
 	std::string Build_Log_Filename()
 	{
-		const char * base_path = SDL_GetBasePath();
-		std::string filename = (base_path != nullptr) ? base_path : "";
-
-		filename += LOGFILE_NAME;
-		return filename;
+		return LOGFILE_NAME;
 	}
 
 	std::string Normalize_Log_Text(const char * text)

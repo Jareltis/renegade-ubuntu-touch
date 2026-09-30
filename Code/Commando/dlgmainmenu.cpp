@@ -336,15 +336,15 @@ MainMenuDialogClass::Choose_Skirmish_Map (void)
 	//
 	file_filter.Format("data\\skirmish*.mix");
 	keep_going = TRUE;
-	for (file_find = ::FindFirstFile (file_filter, &find_info);
+	for (file_find = ::Renegade_FindFirstFile(file_filter, &find_info);
 		 (file_find != INVALID_HANDLE_VALUE) && keep_going;
-		  keep_going = ::FindNextFile (file_find, &find_info))
+		  keep_going = ::Renegade_FindNextFile(file_find, &find_info))
 	{
 		map_list.Add (find_info.cFileName);
 	}
 
 	if (file_find != INVALID_HANDLE_VALUE) {
-		::FindClose (file_find);
+		::Renegade_FindClose(file_find);
 	}
 
 	if (map_list.Count() == 0) {
@@ -353,15 +353,15 @@ MainMenuDialogClass::Choose_Skirmish_Map (void)
 		//
 		file_filter.Format("data\\c&c_*.mix");
 		keep_going = TRUE;
-		for (file_find = ::FindFirstFile (file_filter, &find_info);
+		for (file_find = ::Renegade_FindFirstFile(file_filter, &find_info);
 			 (file_find != INVALID_HANDLE_VALUE) && keep_going;
-			  keep_going = ::FindNextFile (file_find, &find_info))
+			  keep_going = ::Renegade_FindNextFile(file_find, &find_info))
 		{
 			map_list.Add (find_info.cFileName);
 		}
 
 		if (file_find != INVALID_HANDLE_VALUE) {
-			::FindClose (file_find);
+			::Renegade_FindClose(file_find);
 		}
 	}
 

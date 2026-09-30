@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Renegade user-data transfer</title>
+<style>
+html { background: #fafafa; color: #222; }
+body { max-width: 48em; margin: 3em auto; padding: 0 1em; font: 16px system-ui; }
+button, input { margin: .5em 0; } pre { white-space: pre-wrap; }
+</style>
+<h1>Renegade user-data transfer</h1>
+<p>Close the game in all tabs first. Open this page on the same origin as the
+game. Export copies only the old user files, not the asset cache; it leaves the
+old database intact. Import adds missing files to SDL_emfs user storage without
+overwriting existing files. Reload the game after importing.</p>
+<button id="export">Export old user data</button>
+<p><input id="file" type="file" accept="application/json,.json">
+<button id="import">Import user data</button></p>
+<pre id="status"></pre>
+<script>
+const oldRoot = '/renegade-cache';
+const newRoot = '/libsdl/Electronic Arts/Renegade';
+const status = document.querySelector('#status');
+const request = r => new Promise((resolve, reject) => {
+  r.onsuccess = () => resolve(r.result);
+  r.onerror = () => reject(r.error);
+});
+const done = transaction => new Promise((resolve, reject) => {
+  transaction.oncomplete = resolve;
+  transaction.onabort = () => reject(transaction.error);
+});
+const lower = text => text.replace(/[A-Z]/g, ch => ch.toLowerCase());
+async function openUserDatabase(name, create) {
+  const r = indexedDB.open(name, 21);
+  r.onupgradeneeded = () => {
+    if (!create) {
+      r.transaction.abort();
+      return;
+    }
+    const store = r.result.createObjectStore('FILE_DATA');
+    store.createIndex('timestamp', 'timestamp', { unique: false });
+  };
+  return request(r);
+}
+function base64(bytes) {
+  let binary = '';
+  for (let offset = 0; offset < bytes.length; offset += 32768)
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + 32768));
+  return btoa(binary);
+}
+document.querySelector('#export').onclick = async () => {
+  try {
+    const db = await openUserDatabase(oldRoot, false);
+    const transaction = db.transaction('FILE_DATA', 'readonly');
+    const complete = done(transaction);
+    const store = transaction.objectStore('FILE_DATA');
+    const prefix = oldRoot + '/user/';
+    const range = IDBKeyRange.bound(prefix, prefix + '\uffff');
+    const [keys, records] = await Promise.all([request(store.getAllKeys(range)), request(store.getAll(range))]);
+    await complete;
+    db.close();
+    const files = [];
+    keys.forEach((key, index) => {
+      const record = records[index];
+      if ((record.mode & 0xf000) === 0x8000) {
+        let path = key.slice(prefix.length);
+        if (lower(path).endsWith('.thu')) return; // Generated texture thumbnails.
+        // The old adapter could retain SDL's preference prefix for the registry.
+        if (lower(path).endsWith('/registry_store.ini')) path = 'registry_store.ini';
+        files.push({ path, mode: record.mode, timestamp: record.timestamp,
+                     contents: base64(new Uint8Array(record.contents)) });
+      }
+    });
+    const url = URL.createObjectURL(new Blob([JSON.stringify({ files })], { type: 'application/json' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'renegade-user-data.json';
+    link.click();
+    URL.revokeObjectURL(url);
+    status.textContent = `Exported ${files.length} user files; the old database is unchanged.`;
+  } catch (error) { status.textContent = `Export failed: ${error.message}`; }
+};
+document.querySelector('#import').onclick = async () => {
+  try {
+    const file = document.querySelector('#file').files[0];
+    const { files } = JSON.parse(await file.text());
+    const db = await openUserDatabase(newRoot, true);
+    const existingTransaction = db.transaction('FILE_DATA', 'readonly');
+    const existingDone = done(existingTransaction);
+    const existing = new Set(await request(existingTransaction.objectStore('FILE_DATA').getAllKeys()));
+    await existingDone;
+    const transaction = db.transaction('FILE_DATA', 'readwrite');
+    const complete = done(transaction);
+    const store = transaction.objectStore('FILE_DATA');
+    let imported = 0;
+    for (const file of files) {
+      if (lower(file.path).endsWith('.thu')) continue;
+      const path = newRoot + '/' + lower(file.path.replace(/\\/g, '/'));
+      if (existing.has(path)) continue;
+      const timestamp = new Date(file.timestamp);
+      for (let parent = path.slice(0, path.lastIndexOf('/')); parent.startsWith(newRoot); parent = parent.slice(0, parent.lastIndexOf('/'))) {
+        if (!existing.has(parent)) {
+          store.put({ mode: 0x41ed, timestamp }, parent);
+          existing.add(parent);
+        }
+        if (parent === newRoot) break;
+      }
+      store.put({ mode: file.mode, timestamp,
+        contents: Uint8Array.from(atob(file.contents), ch => ch.charCodeAt(0)) }, path);
+      existing.add(path);
+      ++imported;
+    }
+    await complete;
+    db.close();
+    status.textContent = `Imported ${imported} files. Existing files were preserved. Reload the game.`;
+  } catch (error) { status.textContent = `Import failed: ${error.message}`; }
+};
+</script>
+</html>

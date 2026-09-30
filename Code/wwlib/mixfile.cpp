@@ -361,8 +361,8 @@ MixFileFactoryClass::Flush_Changes (void)
 	//
 	//	Delete the old mix file and rename the new one
 	//
-	::DeleteFile (MixFilename);
-	::MoveFile (full_path, MixFilename);
+	::Renegade_DeleteFile(MixFilename);
+	::Renegade_MoveFile(full_path, MixFilename);
 
 	//
 	//	Reset the lists
@@ -389,7 +389,7 @@ MixFileFactoryClass::Get_Temp_Filename (const char *path, StringClass &full_path
 	//
 	for (int index = 0; index < 20; index ++) {
 		full_path.Format ("%s%.2d.dat", (const char *)temp_path, index + 1);
-		if (GetFileAttributes (full_path) == 0xFFFFFFFF) {
+		if (Renegade_GetFileAttributes(full_path) == 0xFFFFFFFF) {
 			retval = true;
 			break;
 		}
@@ -600,9 +600,9 @@ void	Add_Files( const char * dir, MixFileCreator & mix )
 	path.Format( "data\\makemix\\%s*.*", dir );
 	WWDEBUG_SAY(( "Adding files from %s\n", path ));
 
-	for (hfile_find = ::FindFirstFile( path, &find_info);
+	for (hfile_find = ::Renegade_FindFirstFile( path, &find_info);
 		 (hfile_find != INVALID_HANDLE_VALUE) && bcontinue;
-		  bcontinue = ::FindNextFile(hfile_find, &find_info)) {
+		  bcontinue = ::Renegade_FindNextFile(hfile_find, &find_info)) {
 		if ( find_info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY ) {
 			if ( find_info.cFileName[0] != '.' ) {
 				StringClass	path;
@@ -617,6 +617,9 @@ void	Add_Files( const char * dir, MixFileCreator & mix )
 			mix.Add_File( source, name );
 //			WWDEBUG_SAY(( "Adding file from %s %s\n", source, name ));
 		}
+	}
+	if (hfile_find != INVALID_HANDLE_VALUE) {
+		::Renegade_FindClose(hfile_find);
 	}
 }
 

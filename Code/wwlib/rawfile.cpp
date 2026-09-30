@@ -64,9 +64,7 @@
 #include "win.h"
 #include	<limits.h>
 #include	<errno.h>
-#ifdef _UNIX
 #include <SDL3/SDL_filesystem.h>
-#endif
 
 #if 0		//#ifdef NEVER    (gth) the MAX sdk must #define NEVER! yikes :-)
 	/*
@@ -315,17 +313,6 @@ char const * RawFileClass::Set_Name(char const * filename)
 
 	Filename=filename;
 
-	/*
-	** If this is a UNIX build, fix the filename from the DOS-like name passed in
-	*/
-	#ifdef _UNIX
-		for (int i=0; i<Filename.Get_Length(); i++)
-		{
-			if (Filename[i]=='\\')
-				Filename[i]='/';
-		}
-	#endif
-
 	return(Filename);
 }
 
@@ -413,32 +400,15 @@ int RawFileClass::Open(int rights)
 				break;
 
 			case READ:
-				#ifdef _UNIX
 					Handle = renegade_osdep::Open_C_File(Filename, "rb");
-				#else
-					Handle = CreateFileA(Filename, GENERIC_READ, FILE_SHARE_READ,
-												NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-				#endif
 				break;
 
 			case WRITE:
-				#ifdef _UNIX
 					Handle = renegade_osdep::Open_C_File(Filename, "wb");
-				#else
-					Handle = CreateFileA(Filename, GENERIC_WRITE, 0,
-												NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-				#endif
 				break;
 
 			case READ|WRITE:
-				#ifdef _UNIX
 					Handle = renegade_osdep::Open_C_File_Read_Write(Filename);
-				#else
-					// SKB 5/13/99 use OPEN_ALWAYS instead of CREATE_ALWAYS so that files
-					//					does not get destroyed.
-					Handle = CreateFileA(Filename, GENERIC_READ | GENERIC_WRITE, 0,
-												NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-				#endif
 				break;
 		}
 
@@ -499,9 +469,9 @@ bool RawFileClass::Is_Available(int forced)
 	**	channels ensure that the file must exist.
 	*/
 	if (forced) {
-		RawFileClass::Open(READ);
+		const bool available = RawFileClass::Open(READ);
 		RawFileClass::Close();
-		return(true);
+		return available;
 	}
 
 	/*
@@ -511,12 +481,7 @@ bool RawFileClass::Is_Available(int forced)
 	*/
 	for (;;) {
 
-		#ifdef _UNIX
 			Handle = renegade_osdep::Open_C_File(Filename, "rb");
-		#else
-			Handle = CreateFileA(Filename, GENERIC_READ, FILE_SHARE_READ,
-											NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-		#endif
 
 		if (Handle == NULL_HANDLE) {
 			return(false);
@@ -528,11 +493,7 @@ bool RawFileClass::Is_Available(int forced)
 	**	Since the file could be opened, then close it and return that the file exists.
 	*/
 	int closeok;
-	#ifdef _UNIX
 		closeok = (renegade_osdep::Close_C_File(Handle) == 0) ? TRUE : FALSE;
-	#else
-		closeok=CloseHandle(Handle);
-	#endif
 	if (! closeok) {
 		Error(GetLastError(), false, Filename);
 	}
@@ -569,11 +530,7 @@ void RawFileClass::Close(void)
 		**	call the error routine.
 		*/
 		int closeok;
-		#ifdef _UNIX
 			closeok = (renegade_osdep::Close_C_File(Handle) == 0) ? TRUE : FALSE;
-		#else
-			closeok=CloseHandle(Handle);
-		#endif
 
 		if (!closeok) {
 			Error(GetLastError(), false, Filename);
@@ -644,22 +601,18 @@ int RawFileClass::Read(void * buffer, int size)
 
 		int readok=TRUE;
 
-		#ifdef _UNIX
 			readok=TRUE;
-			bytesread = static_cast<int32_t>(renegade_osdep::Read_C_File(Handle, buffer, static_cast<std::size_t>(size)));
+			bytesread = static_cast<int32_t>(renegade_osdep::Read_C_File(Handle, static_cast<char *>(buffer) + total, static_cast<std::size_t>(size)));
 			if (bytesread == 0 && renegade_osdep::Has_C_File_Error(Handle)) {
 				readok = FALSE;
 			}
-		#else
-			readok=ReadFile(Handle, buffer, size, &(uint32_t&)bytesread, NULL);
-		#endif
 			
 
 		if (! readok) {
 			size -= bytesread;
 			total += bytesread;
 			Error(GetLastError(), true, Filename);
-			continue;
+			break;
 		}
 		size -= bytesread;
 		total += bytesread;
@@ -712,13 +665,9 @@ int RawFileClass::Write(void const * buffer, int size)
 	}
 
    int writeok=TRUE;
-   #ifdef _UNIX
 		byteswritten = static_cast<int32_t>(renegade_osdep::Write_C_File(Handle, buffer, static_cast<std::size_t>(size)));
 		if (byteswritten != size)
 			writeok = FALSE;
-	#else
-		writeok=WriteFile(Handle, buffer, size, &(uint32_t&)byteswritten, NULL);
-	#endif
 
 	if (! writeok) {
 		Error(GetLastError(), false, Filename);
@@ -854,7 +803,6 @@ int RawFileClass::Size(void)
 	*/
 	if (Is_Open()) {
 
-      #ifdef _UNIX
 			int32_t curpos = static_cast<int32_t>(renegade_osdep::Tell_C_File(Handle));
 			if (curpos < 0) {
 				size = 0xFFFFFFFF;
@@ -863,9 +811,6 @@ int RawFileClass::Size(void)
 				size = (file_size >= 0 && file_size <= 0x7FFFFFFFll) ? static_cast<int>(file_size) : 0xFFFFFFFF;
 				renegade_osdep::Seek_C_File(Handle, curpos, SEEK_SET);
 			}
-		#else
-			size = GetFileSize(Handle, NULL);
-		#endif
 
 		/*
 		**	If there was in internal error, then call the error function.
@@ -982,7 +927,7 @@ int RawFileClass::Delete(void)
 		}
 
 		int deleteok;
-		deleteok = DeleteFile(Filename);
+		deleteok = SDL_EMFS_RemoveUserPath(renegade_osdep::Game_File_Context(), Filename);
 
 		if (! deleteok) {
 			Error(GetLastError(), false, Filename);
@@ -1016,28 +961,11 @@ int RawFileClass::Delete(void)
  *=============================================================================================*/
 uint32_t RawFileClass::Get_Date_Time(void)
 {
-#ifdef _UNIX
-	std::string resolved_path;
-	if (!renegade_osdep::Resolve_Existing_Path(Filename, resolved_path)) {
-		return(0);
-	}
-
 	SDL_PathInfo path_info = {};
-	if (!SDL_GetPathInfo(resolved_path.c_str(), &path_info)) {
+	if (!renegade_osdep::Get_Path_Info(Filename, &path_info)) {
 		return(0);
 	}
 	return static_cast<uint32_t>(path_info.modify_time / 1000000000ll);
-#else
-	BY_HANDLE_FILE_INFORMATION info;
-
-	if (GetFileInformationByHandle(Handle, &info)) {
-		uint16_t dosdate;
-		uint16_t dostime;
-		FileTimeToDosDateTime(&info.ftLastWriteTime, &dosdate, &dostime);
-		return((dosdate << 16) | dostime);
-	}
-	return(0);
-#endif
 }
 
 
@@ -1058,22 +986,9 @@ uint32_t RawFileClass::Get_Date_Time(void)
  *=============================================================================================*/
 bool RawFileClass::Set_Date_Time(uint32_t datetime)
 {
-#ifdef _UNIX
-	assert(0);
-	return(false);
-#else
-	if (RawFileClass::Is_Open()) {
-		BY_HANDLE_FILE_INFORMATION info;
-
-		if (GetFileInformationByHandle(Handle, &info)) {
-			FILETIME filetime;
-			if (DosDateTimeToFileTime((uint16_t)(datetime >> 16), (uint16_t)(datetime & 0x0FFFF), &filetime)) {
-				return(SetFileTime(Handle, &info.ftCreationTime, &filetime, &filetime) != 0);
-			}
-		}
-	}
-	return(false);
-#endif
+	if (Is_Open() && !SDL_FlushIO(Handle)) return false;
+	return SDL_EMFS_SetUserPathTime(renegade_osdep::Game_File_Context(), Filename,
+		static_cast<SDL_Time>(datetime) * 1000000000);
 }
 
 
@@ -1150,29 +1065,12 @@ int RawFileClass::Raw_Seek(int pos, int dir)
 		Error(EBADF, false, Filename);
 	}
 
-   #ifdef _UNIX
 		if (!renegade_osdep::Seek_C_File(Handle, pos, dir)) {
 			pos = 0xFFFFFFFF;
 		} else {
 			const Sint64 newpos = renegade_osdep::Tell_C_File(Handle);
 			pos = (newpos >= 0 && newpos <= 0x7FFFFFFFll) ? static_cast<int>(newpos) : 0xFFFFFFFF;
 		}
-   #else
-		switch (dir) {
-			case SEEK_SET:
-				dir = FILE_BEGIN;
-				break;
-
-			case SEEK_CUR:
-				dir = FILE_CURRENT;
-				break;
-
-			case SEEK_END:
-				dir = FILE_END;
-				break;
-		}
-		pos = SetFilePointer(Handle, pos, NULL, dir);
-	#endif
 
 	/*
 	**	If there was an error in the seek, then bail with an error condition.
@@ -1210,11 +1108,7 @@ void RawFileClass::Attach (void *handle, int rights)
 	Date = 0;
 	Time = 0;
 
-	#ifdef _UNIX
 	  Handle = static_cast<SDL_IOStream *>(handle);
-	#else
-	  Handle = handle;
-	#endif
 }
 
 /***********************************************************************************************

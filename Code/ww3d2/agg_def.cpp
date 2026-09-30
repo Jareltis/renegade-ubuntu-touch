@@ -348,23 +348,9 @@ AggregateDefClass::Load_Assets (const char *passet_name)
 	// Param OK?
 	if (passet_name != NULL) {
 		
-		// Determine what the current working directory is
-		char path[MAX_PATH];
-		::GetCurrentDirectory (sizeof (path), path);
-
-		// Ensure the path is directory delimited
-		if (path[::lstrlen(path)-1] != '\\') {
-			::lstrcat (path, "\\");
-		}
-
-		// Assume the filename is simply the "asset name" + the w3d extension
-		::lstrcat (path, passet_name);
-		::lstrcat (path, ".w3d");
-
-		// If the file exists, then load it into the asset manager.
-		if (::GetFileAttributes (path) != 0xFFFFFFFF) {
-			retval = WW3DAssetManager::Get_Instance()->Load_3D_Assets (path);
-		}
+		StringClass filename;
+		filename.Format("%s.w3d", passet_name);
+		retval = WW3DAssetManager::Get_Instance()->Load_3D_Assets(filename);
 	}
 
 	// Return the true/false result code
@@ -891,4 +877,3 @@ AggregateLoaderClass::Load_W3D (ChunkLoadClass &chunk_load)
     // Return a pointer to the prototype
 	 return pprototype;
 }
-

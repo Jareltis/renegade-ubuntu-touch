@@ -47,6 +47,8 @@ class cRegistryBool
 
 	private:
 
+      void Load();
+
       int Value;
       char RegistryLocation[400];
       char KeyName[100];

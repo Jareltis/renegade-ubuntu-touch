@@ -41,6 +41,10 @@ AssetStatusClass::AssetStatusClass()
 
 AssetStatusClass::~AssetStatusClass()
 {
+}
+
+void AssetStatusClass::Write_Report()
+{
 #ifdef WWDEBUG
 	if (Reporting) {
 		StringClass report("Load-on-demand and missing assets report\r\n\r\n");
@@ -64,7 +68,6 @@ AssetStatusClass::~AssetStatusClass()
 		}
 		if (report.Get_Length()) {
 			RawFileClass raw_log_file("asset_report.txt");
-			raw_log_file.Create();
 			raw_log_file.Open(RawFileClass::WRITE);
 			raw_log_file.Write(report,report.Get_Length());
 			raw_log_file.Close();
@@ -112,4 +115,3 @@ void AssetStatusClass::Report_Missing_HTree(const char* name)
 {
 	Add_To_Report(REPORT_MISSING_HTREE,name);
 }
-

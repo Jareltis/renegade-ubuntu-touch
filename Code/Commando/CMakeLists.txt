@@ -376,3 +376,4 @@ target_link_libraries(CommandoDedicated
 set_target_properties(CommandoDedicated PROPERTIES
     OUTPUT_NAME "renegade_dedicated"
 )
+renegade_configure_emscripten_target(CommandoDedicated)

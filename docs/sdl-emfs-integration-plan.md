@@ -7,10 +7,11 @@ parsing, and archive biasing. The replacement should remove the bespoke browser
 filesystem and duplicate case-resolution machinery, not introduce another
 filesystem abstraction.
 
-This is a saved implementation plan, not an implemented migration. It combines
-the earlier **Replace Project File I/O with SDL_emfs** investigation with the
-actual SDL_emfs source audit of 2026-09-30. The audited library checkout is
-`/home/lousy/git/SDL_emfs`; review its selected revision again before integration.
+Implemented on 2026-09-30 using `external/SDL_emfs`, based on revision
+`51a663b559a5f4131a29c9b8a223cce694b69f24`, with the local library corrections
+described below. This document retains the investigation and implementation
+sequence. See [the integration report](sdl-emfs-integration-report.md) for the
+actual changes, verification results, and remaining verification limits.
 
 ## Scope and constraints
 
@@ -23,8 +24,8 @@ actual SDL_emfs source audit of 2026-09-30. The audited library checkout is
   asset and user roots.
 - Do not add automated tests, runtime safety-check layers, speculative backends,
   or a new job/coroutine framework. Use manual build and runtime verification.
-- Do not perform Git operations. Dependency acquisition and revision pinning
-  must be arranged with the user.
+- Do not perform Git operations beyond the explicitly authorized dependency
+  acquisition/pinning. The user manages the remaining Git work.
 - Build with `-j20`. Native verification uses Debug with ASAN and UBSAN;
   Emscripten uses RelWithDebInfo without any sanitizers.
 
@@ -65,8 +66,10 @@ close already provides the required durability boundary.
 ## Library corrections before integration
 
 These findings were verified against the checked-out implementation, rather
-than inferred from its README. Changes to the separate SDL_emfs repository are
-not authorized or implemented by this saved plan.
+than inferred from its README. The cached-read, read-ahead, duplicate-persistence,
+and handle-metadata corrections are now implemented in the local SDL_emfs
+submodule. Renegade uses 128 chunks (64 MiB), not the library's 4 MiB default.
+The separate `/home/lousy/git/SDL_emfs` checkout was not edited.
 
 ### Cached blocking reads must not suspend
 
@@ -226,11 +229,12 @@ dependency still needs. Update README build, asset, and mount instructions.
 The current browser mounts IDBFS at `/renegade-cache` and stores mutable files
 under `/renegade-cache/user`. SDL_emfs uses the preference path selected by the
 organization/application namespace, which is a different storage identity.
-Choose how existing saves/configuration are transferred before rollout; do not
-silently abandon them or retain the old filesystem as a permanent parallel path.
-If a one-time migration requires library support or a user-visible export/import
-step, present that choice for approval before implementing it. Native preference
-paths also need to preserve existing user files.
+The user selected manual migration of user data only. The standalone
+`user-data-transfer.html` utility exports old user records and imports missing
+files into the new namespace without changing old data or overwriting new files.
+Asset chunks and generated thumbnail caches are excluded. Native preference
+namespaces are unchanged; installation-local saves/configuration can be copied
+manually. See [the migration instructions](sdl-emfs-user-data-migration.md).
 
 ## Manual completion criteria
 

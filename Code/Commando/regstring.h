@@ -43,6 +43,8 @@ class cRegistryString
 
 	private:
 
+      void Load();
+
       char Value[200];
       char RegistryLocation[400];
       char KeyName[100];

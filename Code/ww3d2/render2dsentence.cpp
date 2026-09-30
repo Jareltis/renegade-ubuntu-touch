@@ -76,21 +76,8 @@ const int CHAR_BUFFER_LEN		= 32768;
 namespace
 {
 constexpr float LogicalDpi = 96.0f;
-constexpr const char *FontSearchRoots[] = {
-	"/usr/share/fonts",
-	"/usr/local/share/fonts",
-};
 std::vector<std::string> RegisteredFontFiles;
-struct FontCandidateInfo
-{
-	std::string Path;
-	std::string Stem;
-	std::vector<std::string> Aliases;
-};
-std::vector<FontCandidateInfo> CachedSystemFontCandidates;
-bool CachedSystemFontCandidatesScanned = false;
 std::unordered_map<std::string, std::vector<std::string> > CachedRegisteredFontAliases;
-std::unordered_map<std::string, std::string> CachedResolvedFontPaths;
 
 std::string Normalize_Font_Family(const std::string &text)
 {
@@ -197,17 +184,6 @@ int Score_Font_Aliases(const std::vector<std::string> &aliases, const std::vecto
 
 	return best_score;
 }
-
-bool Read_Binary_File(const std::string &path, std::vector<unsigned char> &contents)
-{
-	if (!renegade_osdep::Read_Entire_File(path, contents)) {
-		return false;
-	}
-
-	return !contents.empty();
-}
-
-bool Resolve_Font_Path(const char *font_name, bool is_bold, std::string &resolved_path);
 
 bool Read_File_Data(FileClass &file, std::vector<unsigned char> &contents)
 {
@@ -363,13 +339,6 @@ std::vector<std::string> Build_Requested_Font_Families(const char *font_name)
 	return requested_families;
 }
 
-std::string Build_Font_Request_Key(const char *font_name, bool is_bold)
-{
-	std::string key = Normalize_Font_Family(font_name != nullptr ? font_name : "");
-	key += is_bold ? "|bold" : "|regular";
-	return key;
-}
-
 const std::vector<std::string> &Get_Registered_Font_Aliases(const std::string &registered_file)
 {
 	std::unordered_map<std::string, std::vector<std::string> >::const_iterator cached_aliases =
@@ -385,49 +354,6 @@ const std::vector<std::string> &Get_Registered_Font_Aliases(const std::string &r
 	}
 
 	return CachedRegisteredFontAliases.insert(std::make_pair(registered_file, aliases)).first->second;
-}
-
-void Cache_System_Font_Candidates(void)
-{
-	if (CachedSystemFontCandidatesScanned) {
-		return;
-	}
-
-	CachedSystemFontCandidatesScanned = true;
-
-	std::vector<std::string> search_roots(std::begin(FontSearchRoots), std::end(FontSearchRoots));
-	if (const char *home = std::getenv("HOME")) {
-		search_roots.emplace_back(renegade_osdep::Join_Path(home, ".fonts"));
-		search_roots.emplace_back(renegade_osdep::Join_Path(home, ".local/share/fonts"));
-	}
-
-	for (const std::string &root : search_roots) {
-		if (!renegade_osdep::Path_Is_Directory(root)) {
-			continue;
-		}
-
-		std::vector<std::string> files;
-		if (!renegade_osdep::Collect_Regular_Files_Recursive(root, files)) {
-			continue;
-		}
-
-		for (const std::string &path : files) {
-			if (!Font_File_Extension_Matches(path)) {
-				continue;
-			}
-
-			FontCandidateInfo candidate;
-			candidate.Path = path;
-			candidate.Stem = Normalize_Font_Family(renegade_osdep::Get_Path_Stem(path));
-
-			std::vector<unsigned char> font_data;
-			if (Read_Binary_File(path, font_data)) {
-				Extract_Font_Name_Aliases(font_data, candidate.Aliases);
-			}
-
-			CachedSystemFontCandidates.push_back(candidate);
-		}
-	}
 }
 
 bool Resolve_Registered_Font_File(const char *font_name, bool is_bold, std::string &resolved_file)
@@ -477,73 +403,6 @@ bool Read_Font_Data(const char *font_name, bool is_bold, std::vector<unsigned ch
 		Read_Resource_Font_File(registered_file.c_str(), contents))
 	{
 		source_name = registered_file;
-		return true;
-	}
-
-	std::string font_path;
-	if (Resolve_Font_Path(font_name, is_bold, font_path) && Read_Binary_File(font_path, contents)) {
-		source_name = font_path;
-		return true;
-	}
-
-	return false;
-}
-
-bool Resolve_Font_Path(const char *font_name, bool is_bold, std::string &resolved_path)
-{
-	if (font_name == nullptr || *font_name == '\0') {
-		return false;
-	}
-
-	std::string direct_path;
-	if (renegade_osdep::Resolve_Existing_Path(font_name, direct_path) && renegade_osdep::Path_Is_Regular_File(direct_path)) {
-		resolved_path = direct_path;
-		return true;
-	}
-
-	const std::string request_key = Build_Font_Request_Key(font_name, is_bold);
-	std::unordered_map<std::string, std::string>::const_iterator cached_path =
-		CachedResolvedFontPaths.find(request_key);
-	if (cached_path != CachedResolvedFontPaths.end()) {
-		resolved_path = cached_path->second;
-		return true;
-	}
-
-	std::vector<std::string> requested_families = Build_Requested_Font_Families(font_name);
-	Cache_System_Font_Candidates();
-
-	int best_score = -1;
-	std::string first_font_path;
-	for (std::vector<FontCandidateInfo>::const_iterator it = CachedSystemFontCandidates.begin();
-		it != CachedSystemFontCandidates.end();
-		++it)
-	{
-		if (first_font_path.empty()) {
-			first_font_path = it->Path;
-		}
-
-		int score = -1;
-		if (!it->Aliases.empty()) {
-			score = Score_Font_Aliases(it->Aliases, requested_families, is_bold, it->Stem);
-		}
-
-		if (score < 0) {
-			score = Score_Font_Candidate(it->Stem, requested_families, is_bold);
-		}
-		if (score > best_score) {
-			best_score = score;
-			resolved_path = it->Path;
-		}
-	}
-
-	if (best_score >= 0) {
-		CachedResolvedFontPaths.insert(std::make_pair(request_key, resolved_path));
-		return true;
-	}
-
-	if (!first_font_path.empty()) {
-		resolved_path = first_font_path;
-		CachedResolvedFontPaths.insert(std::make_pair(request_key, resolved_path));
 		return true;
 	}
 

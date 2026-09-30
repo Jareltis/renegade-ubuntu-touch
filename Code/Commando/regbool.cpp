@@ -46,11 +46,17 @@ cRegistryBool::cRegistryBool(LPCSTR registry_location, LPCSTR key_name, bool def
    strcpy(RegistryLocation, registry_location);
    strcpy(KeyName, key_name);
 
-	RegistryClass * registry = new RegistryClass(RegistryLocation);
-	WWASSERT(registry != NULL && registry->Is_Valid());
-   Value = registry->Get_Int(KeyName, default_value == 1);
-   delete registry;
+Value = default_value;
+   RegistryClass::Load_After_Files_Ready(this, [](void *setting) {
+      static_cast<cRegistryBool *>(setting)->Load();
+   });
+}
 
+//-----------------------------------------------------------------------------
+void cRegistryBool::Load()
+{
+   RegistryClass registry(RegistryLocation);
+   Value = registry.Get_Int(KeyName, Value == 1);
    Set(Value == 1);
 }
 

@@ -82,9 +82,9 @@ void Recover_Mission_Ranks_From_Savegames()
 	WIN32_FIND_DATA find_info = { 0 };
 	int32_t keep_going = TRUE;
 	HANDLE file_find = NULL;
-	for (file_find = ::FindFirstFile("data\\save\\savegame*.sav", &find_info);
+	for (file_find = ::Renegade_FindFirstFile("data\\save\\savegame*.sav", &find_info);
 		 (file_find != INVALID_HANDLE_VALUE) && keep_going;
-		 keep_going = ::FindNextFile(file_find, &find_info))
+		 keep_going = ::Renegade_FindNextFile(file_find, &find_info))
 	{
 		StringClass map_name(0, true);
 		if (!SaveGameManager::Peek_Map_Name(find_info.cFileName, map_name)) {
@@ -99,7 +99,7 @@ void Recover_Mission_Ranks_From_Savegames()
 	}
 
 	if (file_find != INVALID_HANDLE_VALUE) {
-		::FindClose(file_find);
+		::Renegade_FindClose(file_find);
 	}
 }
 
@@ -135,7 +135,6 @@ LoadSPGameMenuClass *	LoadSPGameMenuClass::_TheInstance	= NULL;
 void
 LoadSPGameMenuClass::On_Init_Dialog (void)
 {
-	renegade_osdep::Invalidate_Path_Caches ();
 	EntryMetadataList.Delete_All ();
 
 	//
@@ -224,9 +223,9 @@ LoadSPGameMenuClass::Build_List (const char *search_string, int start_index)
 	//	Build a list of all the saved games we know about
 	//
 	int index = start_index;
-	for (file_find = ::FindFirstFile (search_string, &find_info);
+	for (file_find = ::Renegade_FindFirstFile(search_string, &find_info);
 		 (file_find != INVALID_HANDLE_VALUE) && keep_going;
-		  keep_going = ::FindNextFile (file_find, &find_info))
+		  keep_going = ::Renegade_FindNextFile(file_find, &find_info))
 	{
 //		if (1 || Is_Game_Allowed( find_info.cFileName ) ) {
 		if ( Is_Game_Allowed( find_info.cFileName ) ) {
@@ -313,7 +312,7 @@ LoadSPGameMenuClass::Build_List (const char *search_string, int start_index)
 	}
 
 	if (file_find != INVALID_HANDLE_VALUE) {			  
-		::FindClose (file_find); 
+		::Renegade_FindClose(file_find); 
 	}
 
 	return index;
@@ -793,7 +792,7 @@ LoadSPGameMenuClass::Delete_Game (bool prompt)
 					//
 					//	Delete the file and remove its entry from the list
 					//
-					if (::DeleteFile (filename) != 0) {
+					if (::Renegade_DeleteFile(filename) != 0) {
 						list_ctrl->Delete_Entry (item_index);
 					}
 				}

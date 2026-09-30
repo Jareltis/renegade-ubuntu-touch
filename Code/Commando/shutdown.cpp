@@ -225,11 +225,11 @@ public:
 	void Thread_Function()
 	{
 		uint32_t written;
-		HANDLE file = CreateFile(Filename, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+		HANDLE file = Renegade_CreateFile(Filename, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
 				FILE_ATTRIBUTE_NORMAL, NULL);
 		if (INVALID_HANDLE_VALUE != file) {
-			WriteFile(file, String, strlen(String), &written, NULL);
-			CloseHandle(file);
+			Renegade_WriteFile(file, String, strlen(String), &written, NULL);
+			Renegade_CloseHandle(file);
 		}
 	}
 } SysInfoCopyThread;
@@ -311,11 +311,11 @@ static void Log_System_Information()
 #endif
 
 	// Write log to local work folder
-	file = CreateFile("sysinfo.txt", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+	file = Renegade_CreateFile("sysinfo.txt", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
 			FILE_ATTRIBUTE_NORMAL, NULL);
 	if (INVALID_HANDLE_VALUE != file) {
-		WriteFile(file, string, strlen(string), &written, NULL);
-		CloseHandle(file);
+		Renegade_WriteFile(file, string, strlen(string), &written, NULL);
+		Renegade_CloseHandle(file);
 	}
 
 	SysInfoCopyThread.Stop();

@@ -527,7 +527,7 @@ SaveGameMenuClass::Delete_Game (bool prompt)
 				//
 				//	Delete the file and remove its entry from the list
 				//
-				if (::DeleteFile (full_path) != 0) {
+				if (::Renegade_DeleteFile(full_path) != 0) {
 					list_ctrl->Delete_Entry (item_index);
 					Update_Text_Field ();
 					Update_Button_State ();
@@ -580,9 +580,9 @@ SaveGameMenuClass::Reload_List (const char *current_filename)
 	//	Build a list of all the saved games we know about
 	//
 	int index = 1;
-	for (file_find = ::FindFirstFile ("data\\save\\*.sav", &find_info);
+	for (file_find = ::Renegade_FindFirstFile("data\\save\\*.sav", &find_info);
 		 (file_find != INVALID_HANDLE_VALUE) && keep_going;
-		  keep_going = ::FindNextFile (file_find, &find_info))
+		  keep_going = ::Renegade_FindNextFile(file_find, &find_info))
 	{
 		//
 		//	Get the user description and map name from the file
@@ -633,7 +633,7 @@ SaveGameMenuClass::Reload_List (const char *current_filename)
 	}
 
 	if (file_find != INVALID_HANDLE_VALUE) {			  
-		::FindClose (file_find); 
+		::Renegade_FindClose(file_find); 
 	}
 
 	//
@@ -741,23 +741,11 @@ SaveGameMenuClass::On_EditCtrl_Enter_Pressed (EditCtrlClass *edit_ctrl, int ctrl
 bool
 SaveGameMenuClass::Check_HD_Space (void)
 {
-	char *current_directory = SDL_GetCurrentDirectory();
-	if (current_directory == NULL) {
-		return false;
-	}
-
-	SDL_Storage *storage = SDL_OpenFileStorage(current_directory);
-	SDL_free(current_directory);
-	if (storage == NULL) {
-		return false;
-	}
-	
 	//
 	//	Is there at least 2 megs of disk space available?
 	//
 	const std::uintmax_t TWO_MEGS = 1024u * 1024u * 2u;
-	const Uint64 available = SDL_GetStorageSpaceRemaining(storage);
-	SDL_CloseStorage(storage);
+	const Uint64 available = SDL_EMFS_GetUserStorageSpaceRemaining(renegade_osdep::Game_File_Context());
 	if (available < TWO_MEGS) {
 
 		//

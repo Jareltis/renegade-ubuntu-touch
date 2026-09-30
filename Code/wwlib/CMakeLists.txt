@@ -12,7 +12,7 @@ set(WWLIB_SOURCES
     crc.cpp
     cstraw.cpp
     data.cpp
-    emscripten_asset_cache.cpp
+    gamefilesystem.cpp
     except_stub.cpp
     ffactory.cpp
     gcd_lcm.cpp
@@ -79,4 +79,9 @@ target_include_directories(wwlib
     "${PROJECT_SOURCE_DIR}/Code/wwdebug"
 )
 
-target_link_libraries(wwlib PUBLIC SDL3::SDL3)
+target_link_libraries(wwlib PUBLIC SDL3::SDL3 SDL_emfs::SDL_emfs)
+if(EMSCRIPTEN)
+    target_compile_definitions(wwlib PRIVATE RENEGADE_ASSET_ROOT="Renegade-assets")
+else()
+    target_compile_definitions(wwlib PRIVATE RENEGADE_ASSET_ROOT="${PROJECT_BINARY_DIR}/bin/Renegade-assets")
+endif()

@@ -25,6 +25,7 @@
 //
 //-----------------------------------------------------------------------------
 #include "miscutil.h" // I WANNA BE FIRST!
+#include "../wwlib/osdep.h"
 
 #include <cstring>
 
@@ -116,7 +117,7 @@ bool cMiscUtil::File_Exists(const char * filename)
 	SDL_assert(filename != nullptr);
 
 	SDL_PathInfo info = {};
-	return SDL_GetPathInfo(filename, &info) && info.type != SDL_PATHTYPE_NONE;
+	return renegade_osdep::Get_Path_Info(filename, &info) && info.type != SDL_PATHTYPE_NONE;
 }
 
 //-----------------------------------------------------------------------------
@@ -159,5 +160,5 @@ void cMiscUtil::Remove_File(const char * filename)
 {
 	SDL_assert(filename != nullptr);
 
-	SDL_RemovePath(filename);
+	SDL_EMFS_RemoveUserPath(renegade_osdep::Game_File_Context(), filename);
 }

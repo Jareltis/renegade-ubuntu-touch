@@ -41,6 +41,7 @@ public:
 
 	AssetStatusClass();
 	~AssetStatusClass();
+	void Write_Report();
 
 	void Enable_Reporting(bool enable)					  { Reporting=enable; }	
 	void Enable_Load_On_Demand_Reporting(bool enable) { LoadOnDemandReporting=enable; }

@@ -37,6 +37,10 @@ ${auth_directives}
     add_header Pragma "no-cache" always;
     add_header Expires "0" always;
     add_header Accept-Ranges "bytes" always;
+    add_header Access-Control-Allow-Origin "*" always;
+    add_header Access-Control-Allow-Methods "GET, HEAD, OPTIONS" always;
+    add_header Access-Control-Allow-Headers "Range, If-Range" always;
+    add_header Access-Control-Expose-Headers "Accept-Ranges, Content-Length, Content-Range, ETag" always;
 
     location = / {
         try_files /Renegade.html =404;

@@ -49,13 +49,19 @@ cRegistryInt::cRegistryInt(LPCSTR registry_location, LPCSTR key_name, int defaul
       strcpy(RegistryLocation, registry_location);
       strcpy(KeyName, key_name);
 
-	   RegistryClass * registry = new RegistryClass(RegistryLocation);
-	   WWASSERT(registry != NULL && registry->Is_Valid());
-      Value = registry->Get_Int(KeyName, default_value);
-   	delete registry;
-
-      Set(Value);
+Value = default_value;
+   RegistryClass::Load_After_Files_Ready(this, [](void *setting) {
+      static_cast<cRegistryInt *>(setting)->Load();
+   });
    }
+}
+
+//-----------------------------------------------------------------------------
+void cRegistryInt::Load()
+{
+   RegistryClass registry(RegistryLocation);
+   Value = registry.Get_Int(KeyName, Value);
+   Set(Value);
 }
 
 //-----------------------------------------------------------------------------

@@ -91,6 +91,9 @@ endif()
 
 add_subdirectory("${RENEGADE_SDL3_SUBMODULE_PATH}" external/SDL EXCLUDE_FROM_ALL)
 target_link_libraries(renegade_project_options INTERFACE SDL3::SDL3)
+add_subdirectory(external/SDL_emfs EXCLUDE_FROM_ALL)
+target_include_directories(renegade_project_options INTERFACE "${PROJECT_SOURCE_DIR}/external/SDL_emfs/include")
+renegade_configure_target(SDL_emfs)
 
 if(RENEGADE_AUDIO_BACKEND STREQUAL "SDL_MIXER")
     set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
@@ -163,3 +166,18 @@ endif()
 include(RenegadeBgfxShaders)
 
 add_subdirectory(Code)
+
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+configure_file(user-data-transfer.html bin/user-data-transfer.html COPYONLY)
+add_custom_target(renegade_assets ALL
+    COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/cmake/stage_game_assets.py"
+        --data "${RENEGADE_GAME_DATA_ROOT}"
+        --source "${PROJECT_SOURCE_DIR}"
+        --shaders "${PROJECT_BINARY_DIR}/Code/ww3d2/generated/bgfx-shaders"
+        --output "${PROJECT_BINARY_DIR}/bin/Renegade-assets"
+    DEPENDS ww3d2
+    COMMENT "Staging shared SDL_emfs assets and manifest"
+    VERBATIM
+)
+add_dependencies(Commando renegade_assets)
+add_dependencies(CommandoDedicated renegade_assets)

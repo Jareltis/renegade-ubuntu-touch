@@ -74,7 +74,7 @@
 #include <strings.h>
 #include <unistd.h>
 
-#include "emscripten_asset_cache.h"
+
 
 #ifndef _UNIX
 #define _UNIX 1
@@ -277,6 +277,10 @@ extern bool GameInFocus;
 
 #ifndef OPEN_EXISTING
 #define OPEN_EXISTING 3u
+#endif
+
+#ifndef OPEN_ALWAYS
+#define OPEN_ALWAYS 4u
 #endif
 
 #ifndef FILE_BEGIN
@@ -580,938 +584,7 @@ inline uint32_t GetLastError()
     return static_cast<uint32_t>(errno);
 }
 
-namespace renegade_osdep {
 
-struct CompatFileHandle {
-    SDL_IOStream *stream;
-    std::string path;
-};
-
-struct CompatFindHandle {
-    std::vector<std::string> entries;
-    std::size_t index;
-};
-
-inline std::string Normalize_Path(const char * path)
-{
-    if (path == nullptr) {
-        return std::string();
-    }
-
-    std::string normalized(path);
-    std::replace(normalized.begin(), normalized.end(), '\\', '/');
-    return normalized;
-}
-
-inline bool Is_Path_Separator(char ch)
-{
-    return (ch == '/') || (ch == '\\');
-}
-
-inline std::string Trim_Trailing_Path_Separators(const std::string & path)
-{
-    if (path.empty()) {
-        return path;
-    }
-
-    std::size_t end = path.size();
-    while (end > 1 && Is_Path_Separator(path[end - 1])) {
-        --end;
-    }
-    return path.substr(0, end);
-}
-
-inline std::string Join_Path(const std::string & parent, const std::string & child)
-{
-    if (parent.empty()) {
-        return child;
-    }
-    if (child.empty()) {
-        return parent;
-    }
-    if (parent.size() == 1 && Is_Path_Separator(parent[0])) {
-        return parent + child;
-    }
-    if (Is_Path_Separator(parent[parent.size() - 1])) {
-        return parent + child;
-    }
-    return parent + "/" + child;
-}
-
-inline std::string Get_Parent_Path(const std::string & path)
-{
-    const std::string normalized = Trim_Trailing_Path_Separators(Normalize_Path(path.c_str()));
-    if (normalized.empty()) {
-        return std::string();
-    }
-
-    const std::size_t separator = normalized.find_last_of('/');
-    if (separator == std::string::npos) {
-        return ".";
-    }
-    if (separator == 0) {
-        return "/";
-    }
-    return normalized.substr(0, separator);
-}
-
-inline std::string Get_Filename_Part(const std::string & path)
-{
-    const std::string normalized = Trim_Trailing_Path_Separators(Normalize_Path(path.c_str()));
-    const std::size_t separator = normalized.find_last_of('/');
-    if (separator == std::string::npos) {
-        return normalized;
-    }
-    if (separator + 1 >= normalized.size()) {
-        return std::string();
-    }
-    return normalized.substr(separator + 1);
-}
-
-inline std::string Get_Path_Extension(const std::string & path)
-{
-    const std::string filename = Get_Filename_Part(path);
-    const std::size_t dot = filename.find_last_of('.');
-    if (dot == std::string::npos) {
-        return std::string();
-    }
-    return filename.substr(dot);
-}
-
-inline std::string Get_Path_Stem(const std::string & path)
-{
-    const std::string filename = Get_Filename_Part(path);
-    const std::size_t dot = filename.find_last_of('.');
-    if (dot == std::string::npos) {
-        return filename;
-    }
-    return filename.substr(0, dot);
-}
-
-inline std::mutex & Get_Path_Cache_Mutex()
-{
-    static std::mutex *cache_mutex = new std::mutex();
-    return *cache_mutex;
-}
-
-inline std::unordered_map<std::string, std::string> & Get_Resolved_Path_Cache()
-{
-    static std::unordered_map<std::string, std::string> *cache = new std::unordered_map<std::string, std::string>();
-    return *cache;
-}
-
-inline std::unordered_map<std::string, std::vector<std::string>> & Get_Directory_Entry_Cache()
-{
-    static std::unordered_map<std::string, std::vector<std::string>> *cache = new std::unordered_map<std::string, std::vector<std::string>>();
-    return *cache;
-}
-
-inline std::string Normalize_Directory_Cache_Key(const std::string & directory)
-{
-    const std::string normalized = Trim_Trailing_Path_Separators(Normalize_Path(directory.c_str()));
-    return normalized.empty() ? std::string(".") : normalized;
-}
-
-inline void Cache_Resolved_Path(const std::string & normalized_path, const std::string & resolved_path)
-{
-    if (normalized_path.empty() || resolved_path.empty()) {
-        return;
-    }
-
-    std::lock_guard<std::mutex> lock(Get_Path_Cache_Mutex());
-    Get_Resolved_Path_Cache()[normalized_path] = resolved_path;
-}
-
-inline bool Try_Get_Cached_Resolved_Path(const std::string & normalized_path, std::string & resolved_path)
-{
-    std::lock_guard<std::mutex> lock(Get_Path_Cache_Mutex());
-    const auto & cache = Get_Resolved_Path_Cache();
-    const auto it = cache.find(normalized_path);
-    if (it == cache.end()) {
-        return false;
-    }
-
-    resolved_path = it->second;
-    return true;
-}
-
-inline bool Try_Get_Cached_Directory_Entries(const std::string & directory, std::vector<std::string> & entries)
-{
-    const std::string key = Normalize_Directory_Cache_Key(directory);
-
-    std::lock_guard<std::mutex> lock(Get_Path_Cache_Mutex());
-    const auto & cache = Get_Directory_Entry_Cache();
-    const auto it = cache.find(key);
-    if (it == cache.end()) {
-        return false;
-    }
-
-    entries = it->second;
-    return true;
-}
-
-inline void Cache_Directory_Entries(const std::string & directory, const std::vector<std::string> & entries)
-{
-    const std::string key = Normalize_Directory_Cache_Key(directory);
-
-    std::lock_guard<std::mutex> lock(Get_Path_Cache_Mutex());
-    Get_Directory_Entry_Cache()[key] = entries;
-}
-
-inline void Invalidate_Path_Caches()
-{
-    std::lock_guard<std::mutex> lock(Get_Path_Cache_Mutex());
-    Get_Resolved_Path_Cache().clear();
-    Get_Directory_Entry_Cache().clear();
-}
-
-inline std::string & Get_Compatibility_Path_Fallback_Root()
-{
-    static std::string *root = new std::string();
-    return *root;
-}
-
-inline void Set_Compatibility_Path_Fallback_Root(const char *root)
-{
-    Get_Compatibility_Path_Fallback_Root() = root != nullptr
-        ? Trim_Trailing_Path_Separators(Normalize_Path(root))
-        : std::string();
-    Invalidate_Path_Caches();
-}
-
-inline bool Get_Path_Info(const char * path, SDL_PathInfo * info)
-{
-    if (path == nullptr || path[0] == '\0') {
-        return false;
-    }
-
-    if (renegade_emscripten_assets::Get_Synthetic_Path_Info(path, info)) {
-        return true;
-    }
-
-    return SDL_GetPathInfo(path, info);
-}
-
-inline bool Path_Exists(const std::string & path)
-{
-    return Get_Path_Info(path.c_str(), nullptr);
-}
-
-inline bool Path_Is_Directory(const std::string & path)
-{
-    SDL_PathInfo info = {};
-    return Get_Path_Info(path.c_str(), &info) && info.type == SDL_PATHTYPE_DIRECTORY;
-}
-
-inline bool Path_Is_Regular_File(const std::string & path)
-{
-    SDL_PathInfo info = {};
-    return Get_Path_Info(path.c_str(), &info) && info.type == SDL_PATHTYPE_FILE;
-}
-
-struct DirectoryEnumerationContext {
-    std::vector<std::string> *entries;
-};
-
-inline SDL_EnumerationResult SDLCALL Collect_Directory_Entry(void *userdata, const char *, const char *fname)
-{
-    DirectoryEnumerationContext *context = static_cast<DirectoryEnumerationContext *>(userdata);
-    if (context == nullptr || context->entries == nullptr || fname == nullptr || fname[0] == '\0') {
-        return SDL_ENUM_FAILURE;
-    }
-
-    context->entries->emplace_back(fname);
-    return SDL_ENUM_CONTINUE;
-}
-
-inline bool Collect_Directory_Entries(const std::string & directory, std::vector<std::string> & entries)
-{
-    if (Try_Get_Cached_Directory_Entries(directory, entries)) {
-        return true;
-    }
-
-    entries.clear();
-    DirectoryEnumerationContext context = { &entries };
-    const bool enumerated_local_directory = SDL_EnumerateDirectory(directory.c_str(), Collect_Directory_Entry, &context);
-    renegade_emscripten_assets::Append_Synthetic_Directory_Entries(directory, entries);
-    if (!enumerated_local_directory && entries.empty()) {
-        return false;
-    }
-
-    Cache_Directory_Entries(directory, entries);
-    return true;
-}
-
-inline char Fold_Wildcard_Char(char ch)
-{
-    return static_cast<char>(::tolower(static_cast<unsigned char>(ch)));
-}
-
-inline bool Wildcard_Matches_Case_Insensitive(const char * pattern, const char * text)
-{
-    if (pattern == nullptr || text == nullptr) {
-        return false;
-    }
-
-    const char * star_pattern = nullptr;
-    const char * star_text = nullptr;
-    while (*text != '\0') {
-        if (*pattern == '*') {
-            do {
-                ++pattern;
-            } while (*pattern == '*');
-
-            if (*pattern == '\0') {
-                return true;
-            }
-
-            star_pattern = pattern;
-            star_text = text;
-            continue;
-        }
-
-        if (*pattern == '?' || Fold_Wildcard_Char(*pattern) == Fold_Wildcard_Char(*text)) {
-            ++pattern;
-            ++text;
-            continue;
-        }
-
-        if (star_pattern != nullptr) {
-            pattern = star_pattern;
-            text = ++star_text;
-            continue;
-        }
-
-        return false;
-    }
-
-    while (*pattern == '*') {
-        ++pattern;
-    }
-
-    return *pattern == '\0';
-}
-
-inline bool Find_Case_Insensitive_Path_Component(const std::string & directory, const std::string & component, std::string & matched_component)
-{
-    std::vector<std::string> entries;
-    if (!Collect_Directory_Entries(directory, entries)) {
-        return false;
-    }
-
-    for (const std::string & entry : entries) {
-        if (::strcasecmp(entry.c_str(), component.c_str()) == 0) {
-            matched_component = entry;
-            return true;
-        }
-    }
-
-    return false;
-}
-
-inline bool Resolve_Path_Case(const std::string & normalized_path, bool allow_missing_leaf, std::string & resolved_path)
-{
-    if (normalized_path.empty()) {
-        return false;
-    }
-
-    const char * path = normalized_path.c_str();
-    const int path_length = static_cast<int>(normalized_path.size());
-
-    std::string current_path;
-    int cursor = 0;
-
-    if (Is_Path_Separator(path[0])) {
-        current_path = "/";
-        while (cursor < path_length && Is_Path_Separator(path[cursor])) {
-            ++cursor;
-        }
-    }
-
-    while (cursor < path_length) {
-        while (cursor < path_length && Is_Path_Separator(path[cursor])) {
-            ++cursor;
-        }
-        if (cursor >= path_length) {
-            break;
-        }
-
-        const int component_start = cursor;
-        while (cursor < path_length && !Is_Path_Separator(path[cursor])) {
-            ++cursor;
-        }
-
-        std::string component(path + component_start, path + cursor);
-        if (component == ".") {
-            continue;
-        }
-        if (component == "..") {
-            current_path = current_path.empty() ? std::string("..") : Join_Path(current_path, component);
-            continue;
-        }
-
-        int next_component = cursor;
-        while (next_component < path_length && Is_Path_Separator(path[next_component])) {
-            ++next_component;
-        }
-        const bool is_last_component = (next_component >= path_length);
-
-        const std::string search_directory = current_path.empty() ? std::string(".") : current_path;
-        if (!Path_Is_Directory(search_directory)) {
-            return false;
-        }
-
-        std::string matched_component;
-        if (Find_Case_Insensitive_Path_Component(search_directory, component, matched_component)) {
-            current_path = Join_Path(current_path, matched_component);
-        } else {
-            if (allow_missing_leaf && is_last_component) {
-                resolved_path = Join_Path(current_path, component);
-                return true;
-            }
-            return false;
-        }
-    }
-
-    resolved_path = current_path.empty() ? normalized_path : current_path;
-    return true;
-}
-
-inline bool Is_Absolute_Path(const std::string & path)
-{
-    return !path.empty()
-        && (Is_Path_Separator(path[0]) || (path.size() > 1 && path[1] == ':'));
-}
-
-inline bool Is_Legacy_Game_Data_Path(const std::string & normalized_path)
-{
-    if (normalized_path.size() < 4 || Is_Absolute_Path(normalized_path)) {
-        return false;
-    }
-
-    if (::strncasecmp(normalized_path.c_str(), "data", 4) != 0) {
-        return false;
-    }
-
-    return normalized_path.size() == 4 || Is_Path_Separator(normalized_path[4]);
-}
-
-inline bool Resolve_Existing_Path_Local(const std::string & normalized_path, std::string & resolved_path)
-{
-    if (Path_Exists(normalized_path)) {
-        resolved_path = normalized_path;
-        return true;
-    }
-
-    return Resolve_Path_Case(normalized_path, false, resolved_path);
-}
-
-inline bool Resolve_Path_With_Fallback_Root(const std::string & normalized_path, bool allow_missing_leaf, std::string & resolved_path)
-{
-    const std::string &fallback_root = Get_Compatibility_Path_Fallback_Root();
-    if (fallback_root.empty() || normalized_path.empty() || Is_Absolute_Path(normalized_path)) {
-        return false;
-    }
-
-    const std::string fallback_path = Join_Path(fallback_root, normalized_path);
-    if (Path_Exists(fallback_path)) {
-        resolved_path = fallback_path;
-        return true;
-    }
-
-    return Resolve_Path_Case(fallback_path, allow_missing_leaf, resolved_path);
-}
-
-inline bool Resolve_Existing_Path(const char * path, std::string & resolved_path)
-{
-    const std::string normalized = Normalize_Path(path);
-    if (normalized.empty()) {
-        return false;
-    }
-
-    if (Try_Get_Cached_Resolved_Path(normalized, resolved_path)) {
-        return true;
-    }
-
-    if (Is_Legacy_Game_Data_Path(normalized) && Resolve_Path_With_Fallback_Root(normalized, false, resolved_path)) {
-        Cache_Resolved_Path(normalized, resolved_path);
-        return true;
-    }
-
-    if (Resolve_Existing_Path_Local(normalized, resolved_path)) {
-        Cache_Resolved_Path(normalized, resolved_path);
-        return true;
-    }
-
-    if (Resolve_Path_With_Fallback_Root(normalized, false, resolved_path)) {
-        Cache_Resolved_Path(normalized, resolved_path);
-        return true;
-    }
-
-    return false;
-}
-
-inline bool Resolve_Path_For_Access(const char * path, bool allow_missing_leaf, std::string & resolved_path)
-{
-    if (Resolve_Existing_Path(path, resolved_path)) {
-        return true;
-    }
-
-    if (!allow_missing_leaf) {
-        return false;
-    }
-
-    const std::string normalized = Normalize_Path(path);
-    if (normalized.empty()) {
-        return false;
-    }
-
-    if (Is_Legacy_Game_Data_Path(normalized) && Resolve_Path_With_Fallback_Root(normalized, true, resolved_path)) {
-        return true;
-    }
-
-    return Resolve_Path_Case(normalized, true, resolved_path);
-}
-
-inline bool Mode_Can_Create_File(const char * mode)
-{
-    if (mode == nullptr) {
-        return false;
-    }
-
-    return std::strchr(mode, 'w') != nullptr || std::strchr(mode, 'a') != nullptr;
-}
-
-inline bool Resolve_Path_For_Mode(const char * filename, const char * mode, std::string & resolved_path)
-{
-    if (filename == nullptr || mode == nullptr) {
-        errno = EINVAL;
-        return false;
-    }
-
-    if (Resolve_Existing_Path(filename, resolved_path)) {
-        return true;
-    }
-
-    if (!Mode_Can_Create_File(mode)) {
-        errno = ENOENT;
-        return false;
-    }
-
-    if (!Resolve_Path_For_Access(filename, true, resolved_path)) {
-        errno = ENOENT;
-        return false;
-    }
-
-    return true;
-}
-
-inline SDL_IOStream * Open_C_File(const char * filename, const char * mode)
-{
-    if (filename != nullptr) {
-        SDL_IOStream * stream = renegade_emscripten_assets::Open_File(Normalize_Path(filename), mode);
-        if (stream != nullptr) {
-            if (Mode_Can_Create_File(mode)) {
-                Invalidate_Path_Caches();
-            }
-            return stream;
-        }
-    }
-
-    std::string resolved_path;
-    if (!Resolve_Path_For_Mode(filename, mode, resolved_path)) {
-        return nullptr;
-    }
-
-    const bool existed_before_open = Path_Exists(resolved_path);
-    SDL_IOStream * file = SDL_IOFromFile(resolved_path.c_str(), mode);
-    if (file == nullptr) {
-        return nullptr;
-    }
-
-    if (Mode_Can_Create_File(mode) && !existed_before_open) {
-        Invalidate_Path_Caches();
-    }
-    Cache_Resolved_Path(Normalize_Path(filename), resolved_path);
-    return file;
-}
-
-inline SDL_IOStream * Open_C_File(const std::string & filename, const char * mode)
-{
-    return Open_C_File(filename.c_str(), mode);
-}
-
-inline SDL_IOStream * Open_C_File_Read_Write(const char * filename)
-{
-    if (filename != nullptr) {
-        SDL_IOStream * stream = renegade_emscripten_assets::Open_File(Normalize_Path(filename), "rb+");
-        if (stream != nullptr) {
-            return stream;
-        }
-    }
-
-    std::string resolved_path;
-    if (Resolve_Existing_Path(filename, resolved_path)) {
-        SDL_IOStream * file = SDL_IOFromFile(resolved_path.c_str(), "rb+");
-        if (file == nullptr) {
-            return nullptr;
-        }
-
-        Cache_Resolved_Path(Normalize_Path(filename), resolved_path);
-        return file;
-    }
-
-    if (!Resolve_Path_For_Access(filename, true, resolved_path)) {
-        errno = ENOENT;
-        return nullptr;
-    }
-
-    SDL_IOStream * file = SDL_IOFromFile(resolved_path.c_str(), "wb+");
-    if (file == nullptr) {
-        return nullptr;
-    }
-
-    Invalidate_Path_Caches();
-    Cache_Resolved_Path(Normalize_Path(filename), resolved_path);
-    return file;
-}
-
-inline std::size_t Read_C_File(SDL_IOStream * file, void * buffer, std::size_t byte_count)
-{
-    if (file == nullptr || (buffer == nullptr && byte_count != 0)) {
-        errno = EINVAL;
-        return 0;
-    }
-
-    return SDL_ReadIO(file, buffer, byte_count);
-}
-
-inline std::size_t Write_C_File(SDL_IOStream * file, const void * buffer, std::size_t byte_count)
-{
-    if (file == nullptr || (buffer == nullptr && byte_count != 0)) {
-        errno = EINVAL;
-        return 0;
-    }
-
-    return SDL_WriteIO(file, buffer, byte_count);
-}
-
-inline Sint64 Tell_C_File(SDL_IOStream * file)
-{
-    if (file == nullptr) {
-        errno = EINVAL;
-        return -1;
-    }
-
-    return SDL_TellIO(file);
-}
-
-inline bool Seek_C_File(SDL_IOStream * file, Sint64 offset, int origin)
-{
-    if (file == nullptr) {
-        errno = EINVAL;
-        return false;
-    }
-
-    SDL_IOWhence whence = SDL_IO_SEEK_CUR;
-    switch (origin) {
-        case SEEK_SET:
-            whence = SDL_IO_SEEK_SET;
-            break;
-        case SEEK_END:
-            whence = SDL_IO_SEEK_END;
-            break;
-        case SEEK_CUR:
-        default:
-            whence = SDL_IO_SEEK_CUR;
-            break;
-    }
-
-    return SDL_SeekIO(file, offset, whence) >= 0;
-}
-
-inline Sint64 Get_C_File_Size(SDL_IOStream * file)
-{
-    if (file == nullptr) {
-        errno = EINVAL;
-        return -1;
-    }
-    return SDL_GetIOSize(file);
-}
-
-inline bool Flush_C_File(SDL_IOStream * file)
-{
-    if (file == nullptr) {
-        errno = EINVAL;
-        return false;
-    }
-
-    return SDL_FlushIO(file);
-}
-
-inline bool Is_C_File_EOF(SDL_IOStream * file)
-{
-    return file != nullptr && SDL_GetIOStatus(file) == SDL_IO_STATUS_EOF;
-}
-
-inline bool Has_C_File_Error(SDL_IOStream * file)
-{
-    if (file == nullptr) {
-        return true;
-    }
-
-    const SDL_IOStatus status = SDL_GetIOStatus(file);
-    return status == SDL_IO_STATUS_ERROR || status == SDL_IO_STATUS_NOT_READY || status == SDL_IO_STATUS_READONLY || status == SDL_IO_STATUS_WRITEONLY;
-}
-
-inline int Close_C_File(SDL_IOStream * file)
-{
-    if (file == nullptr) {
-        errno = EINVAL;
-        return EOF;
-    }
-
-    return SDL_CloseIO(file) ? 0 : EOF;
-}
-
-inline char * Get_C_File_Line(char * buffer, std::size_t buffer_size, SDL_IOStream * file)
-{
-    if (buffer == nullptr || buffer_size == 0 || file == nullptr) {
-        errno = EINVAL;
-        return nullptr;
-    }
-
-    std::size_t count = 0;
-    while (count + 1 < buffer_size) {
-        char ch = '\0';
-        const std::size_t bytes_read = Read_C_File(file, &ch, 1);
-        if (bytes_read == 0) {
-            break;
-        }
-
-        buffer[count++] = ch;
-        if (ch == '\n') {
-            break;
-        }
-    }
-
-    if (count == 0) {
-        return nullptr;
-    }
-
-    buffer[count] = '\0';
-    return buffer;
-}
-
-inline int VPrintf_C_File(SDL_IOStream * file, const char * format, va_list arguments)
-{
-    if (file == nullptr || format == nullptr) {
-        errno = EINVAL;
-        return -1;
-    }
-
-    char * text = nullptr;
-    const int length = SDL_vasprintf(&text, format, arguments);
-    if (length < 0 || text == nullptr) {
-        return -1;
-    }
-
-    const std::size_t bytes_written = Write_C_File(file, text, static_cast<std::size_t>(length));
-    SDL_free(text);
-    return bytes_written == static_cast<std::size_t>(length) ? length : -1;
-}
-
-inline int Printf_C_File(SDL_IOStream * file, const char * format, ...)
-{
-    va_list arguments;
-    va_start(arguments, format);
-    const int result = VPrintf_C_File(file, format, arguments);
-    va_end(arguments);
-    return result;
-}
-
-inline int Put_C_File_Char(int ch, SDL_IOStream * file)
-{
-    const unsigned char value = static_cast<unsigned char>(ch);
-    return Write_C_File(file, &value, 1) == 1 ? ch : EOF;
-}
-
-inline bool Read_Entire_File(const char * filename, std::vector<uint8_t> & contents)
-{
-    contents.clear();
-
-    SDL_IOStream * file = Open_C_File(filename, "rb");
-    if (file == nullptr) {
-        return false;
-    }
-
-    size_t data_size = 0;
-    void * data = SDL_LoadFile_IO(file, &data_size, true);
-    if (data == nullptr) {
-        return false;
-    }
-
-    contents.resize(data_size);
-    if (data_size > 0) {
-        std::memcpy(contents.data(), data, data_size);
-    }
-    SDL_free(data);
-    return true;
-}
-
-inline bool Read_Entire_File(const std::string & filename, std::vector<uint8_t> & contents)
-{
-    return Read_Entire_File(filename.c_str(), contents);
-}
-
-inline bool Resolve_Find_Pattern(const char * pattern, std::string & directory, std::string & wildcard)
-{
-    const std::string normalized = Normalize_Path(pattern);
-    if (normalized.empty()) {
-        return false;
-    }
-
-    wildcard = Get_Filename_Part(normalized);
-    std::string raw_directory = Get_Parent_Path(normalized);
-    if (raw_directory.empty()) {
-        raw_directory = ".";
-    }
-
-    return Resolve_Existing_Path(raw_directory.c_str(), directory);
-}
-
-inline void Populate_Find_Data(const std::string & entry_path, WIN32_FIND_DATA * find_data)
-{
-    if (find_data == nullptr) {
-        return;
-    }
-
-    std::memset(find_data, 0, sizeof(*find_data));
-    std::snprintf(find_data->cFileName, sizeof(find_data->cFileName), "%s", Get_Filename_Part(entry_path).c_str());
-
-    SDL_PathInfo info = {};
-    if (!Get_Path_Info(entry_path.c_str(), &info)) {
-        return;
-    }
-
-    if (info.type == SDL_PATHTYPE_DIRECTORY) {
-        find_data->dwFileAttributes |= FILE_ATTRIBUTE_DIRECTORY;
-    }
-
-    SDL_TimeToWindows(info.modify_time, &find_data->ftLastWriteTime.dwLowDateTime, &find_data->ftLastWriteTime.dwHighDateTime);
-}
-
-inline bool Collect_Matching_Paths(const std::string & directory, const std::string & wildcard, std::vector<std::string> & paths)
-{
-    paths.clear();
-
-    std::vector<std::string> entries;
-    if (!Collect_Directory_Entries(directory, entries)) {
-        return false;
-    }
-
-    const char * effective_wildcard = wildcard.c_str();
-    if (::strcasecmp(effective_wildcard, "*.*") == 0) {
-        effective_wildcard = "*";
-    }
-
-    paths.reserve(entries.size());
-    for (const std::string & entry : entries) {
-        if (effective_wildcard[0] == '\0' || Wildcard_Matches_Case_Insensitive(effective_wildcard, entry.c_str())) {
-            paths.push_back(Join_Path(directory, entry));
-        }
-    }
-
-    return true;
-}
-
-inline bool Collect_Regular_Files_Recursive(const std::string & directory, std::vector<std::string> & files)
-{
-    std::vector<std::string> entries;
-    if (!Collect_Directory_Entries(directory, entries)) {
-        return false;
-    }
-
-    for (const std::string & entry : entries) {
-        const std::string full_path = Join_Path(directory, entry);
-        SDL_PathInfo info = {};
-        if (!Get_Path_Info(full_path.c_str(), &info)) {
-            continue;
-        }
-
-        if (info.type == SDL_PATHTYPE_DIRECTORY) {
-            Collect_Regular_Files_Recursive(full_path, files);
-        } else if (info.type == SDL_PATHTYPE_FILE) {
-            files.push_back(full_path);
-        }
-    }
-
-    return true;
-}
-
-inline bool Create_Directory_Tree(const std::string & path)
-{
-    const std::string normalized = Trim_Trailing_Path_Separators(Normalize_Path(path.c_str()));
-    if (normalized.empty()) {
-        errno = EINVAL;
-        return false;
-    }
-
-    std::string current_path;
-    std::size_t cursor = 0;
-    if (Is_Path_Separator(normalized[0])) {
-        current_path = "/";
-        cursor = 1;
-    }
-
-    while (cursor < normalized.size()) {
-        while (cursor < normalized.size() && Is_Path_Separator(normalized[cursor])) {
-            ++cursor;
-        }
-        if (cursor >= normalized.size()) {
-            break;
-        }
-
-        const std::size_t component_start = cursor;
-        while (cursor < normalized.size() && !Is_Path_Separator(normalized[cursor])) {
-            ++cursor;
-        }
-
-        const std::string component = normalized.substr(component_start, cursor - component_start);
-        if (component == ".") {
-            continue;
-        }
-        if (component == "..") {
-            current_path = current_path.empty() ? std::string("..") : Join_Path(current_path, component);
-            continue;
-        }
-
-        current_path = Join_Path(current_path, component);
-        if (Path_Is_Directory(current_path)) {
-            continue;
-        }
-        if (Path_Exists(current_path)) {
-            return false;
-        }
-        if (!SDL_CreateDirectory(current_path.c_str())) {
-            return false;
-        }
-    }
-
-    return true;
-}
-
-inline CompatFileHandle * As_File_Handle(HANDLE handle)
-{
-    return reinterpret_cast<CompatFileHandle *>(handle);
-}
-
-inline CompatFindHandle * As_Find_Handle(HANDLE handle)
-{
-    return reinterpret_cast<CompatFindHandle *>(handle);
-}
-
-} // namespace renegade_osdep
 
 inline void Sleep(uint32_t milliseconds)
 {
@@ -1608,69 +681,7 @@ inline int32_t TryEnterCriticalSection(CRITICAL_SECTION * critical_section)
     return (critical_section != nullptr && critical_section->mutex.try_lock()) ? TRUE : FALSE;
 }
 
-inline int DeleteFile(const char * filename)
-{
-    if (filename != nullptr) {
-        const std::string normalized = renegade_osdep::Normalize_Path(filename);
-        if (renegade_emscripten_assets::Remove_Path(normalized)) {
-            renegade_osdep::Invalidate_Path_Caches();
-            return TRUE;
-        }
-        if (renegade_emscripten_assets::Get_Synthetic_Path_Info(normalized, nullptr)) {
-            return FALSE;
-        }
-    }
 
-    std::string resolved_path;
-    if (!renegade_osdep::Resolve_Existing_Path(filename, resolved_path)) {
-        return FALSE;
-    }
-
-    if (!SDL_RemovePath(resolved_path.c_str())) {
-        return FALSE;
-    }
-
-    renegade_osdep::Invalidate_Path_Caches();
-    return TRUE;
-}
-
-inline int MoveFile(const char * existing_filename, const char * new_filename)
-{
-    if (existing_filename == nullptr || new_filename == nullptr) {
-        errno = EINVAL;
-        return FALSE;
-    }
-
-    const std::string normalized_existing = renegade_osdep::Normalize_Path(existing_filename);
-    const std::string normalized_new = renegade_osdep::Normalize_Path(new_filename);
-    if (renegade_emscripten_assets::Rename_Path(normalized_existing, normalized_new)) {
-        renegade_osdep::Invalidate_Path_Caches();
-        return TRUE;
-    }
-    if (renegade_emscripten_assets::Get_Synthetic_Path_Info(normalized_existing, nullptr)) {
-        errno = ENOENT;
-        return FALSE;
-    }
-
-    std::string existing_path;
-    if (!renegade_osdep::Resolve_Existing_Path(existing_filename, existing_path)) {
-        errno = ENOENT;
-        return FALSE;
-    }
-
-    std::string new_path;
-    if (!renegade_osdep::Resolve_Path_For_Access(new_filename, true, new_path)) {
-        errno = ENOENT;
-        return FALSE;
-    }
-
-    if (!SDL_RenamePath(existing_path.c_str(), new_path.c_str())) {
-        return FALSE;
-    }
-
-    renegade_osdep::Invalidate_Path_Caches();
-    return TRUE;
-}
 
 inline uint32_t GetModuleFileName(HINSTANCE, char * buffer, uint32_t size)
 {
@@ -1701,194 +712,14 @@ inline uint32_t GetModuleFileName(HINSTANCE, char * buffer, uint32_t size)
     return static_cast<uint32_t>(count);
 }
 
-inline int32_t CreateDirectory(const char * path, void *)
-{
-    if (path == nullptr) {
-        errno = EINVAL;
-        return FALSE;
-    }
 
-    const std::string normalized = renegade_osdep::Normalize_Path(path);
-    if (renegade_emscripten_assets::Create_Directory(normalized)) {
-        renegade_osdep::Invalidate_Path_Caches();
-        return TRUE;
-    }
-    if (renegade_emscripten_assets::Get_Synthetic_Path_Info(normalized, nullptr)) {
-        errno = EEXIST;
-        return FALSE;
-    }
 
-    std::string existing_directory;
-    if (renegade_osdep::Resolve_Existing_Path(path, existing_directory)) {
-        errno = EEXIST;
-        return FALSE;
-    }
 
-    std::string directory;
-    if (!renegade_osdep::Resolve_Path_For_Access(path, true, directory)) {
-        errno = ENOENT;
-        return FALSE;
-    }
 
-    if (!renegade_osdep::Create_Directory_Tree(directory)) {
-        return FALSE;
-    }
 
-    renegade_osdep::Invalidate_Path_Caches();
-    return TRUE;
-}
 
-inline HANDLE CreateFile(const char * filename, uint32_t desired_access, uint32_t, void *, uint32_t creation_disposition, uint32_t, HANDLE)
-{
-    if (filename == nullptr) {
-        errno = EINVAL;
-        return INVALID_HANDLE_VALUE;
-    }
 
-    const bool wants_write = (desired_access & GENERIC_WRITE) != 0 || creation_disposition == CREATE_ALWAYS || creation_disposition == CREATE_NEW;
 
-    std::string path;
-    const bool exists = renegade_osdep::Resolve_Existing_Path(filename, path);
-
-    if (!exists) {
-        if (creation_disposition == OPEN_EXISTING) {
-            errno = ENOENT;
-            return INVALID_HANDLE_VALUE;
-        }
-
-        if (!renegade_osdep::Resolve_Path_For_Access(filename, wants_write, path)) {
-            errno = ENOENT;
-            return INVALID_HANDLE_VALUE;
-        }
-    }
-
-    if (creation_disposition == CREATE_NEW && exists) {
-        errno = EEXIST;
-        return INVALID_HANDLE_VALUE;
-    }
-
-    const char * mode = wants_write ? "wb+" : "rb";
-    if (creation_disposition == OPEN_EXISTING && wants_write) {
-        mode = exists ? "rb+" : "wb+";
-    }
-
-    SDL_IOStream * file = renegade_osdep::Open_C_File(path, mode);
-    if (file == nullptr) {
-        return INVALID_HANDLE_VALUE;
-    }
-
-    auto * handle = new renegade_osdep::CompatFileHandle{file, path};
-    return reinterpret_cast<HANDLE>(handle);
-}
-
-inline uint32_t GetFileSize(HANDLE handle, uint32_t *)
-{
-    auto * file_handle = renegade_osdep::As_File_Handle(handle);
-    if (file_handle == nullptr || file_handle->stream == nullptr) {
-        return 0xFFFFFFFFu;
-    }
-
-    const Sint64 size = renegade_osdep::Get_C_File_Size(file_handle->stream);
-    if (size < 0 || size > 0xFFFFFFFFll) {
-        return 0xFFFFFFFFu;
-    }
-    return static_cast<uint32_t>(size);
-}
-
-inline int32_t WriteFile(HANDLE handle, const void * buffer, uint32_t bytes_to_write, uint32_t * bytes_written, void *)
-{
-    auto * file_handle = renegade_osdep::As_File_Handle(handle);
-    if (file_handle == nullptr || file_handle->stream == nullptr) {
-        return FALSE;
-    }
-
-    const std::size_t written = renegade_osdep::Write_C_File(file_handle->stream, buffer, bytes_to_write);
-    if (bytes_written != nullptr) {
-        *bytes_written = static_cast<uint32_t>(written);
-    }
-
-    return written == bytes_to_write ? TRUE : FALSE;
-}
-
-inline int32_t ReadFile(HANDLE handle, void * buffer, uint32_t bytes_to_read, uint32_t * bytes_read, void *)
-{
-    auto * file_handle = renegade_osdep::As_File_Handle(handle);
-    if (file_handle == nullptr || file_handle->stream == nullptr) {
-        return FALSE;
-    }
-
-    const std::size_t read = renegade_osdep::Read_C_File(file_handle->stream, buffer, bytes_to_read);
-    if (bytes_read != nullptr) {
-        *bytes_read = static_cast<uint32_t>(read);
-    }
-
-    return read == bytes_to_read ? TRUE : FALSE;
-}
-
-inline int32_t CloseHandle(HANDLE handle)
-{
-    auto * file_handle = renegade_osdep::As_File_Handle(handle);
-    if (handle == INVALID_HANDLE_VALUE || file_handle == nullptr) {
-        return FALSE;
-    }
-
-    const int result = (file_handle->stream != nullptr) ? renegade_osdep::Close_C_File(file_handle->stream) : 0;
-    delete file_handle;
-    return result == 0 ? TRUE : FALSE;
-}
-
-inline HANDLE FindFirstFile(const char * pattern, WIN32_FIND_DATA * find_data)
-{
-    if (pattern == nullptr || find_data == nullptr) {
-        return INVALID_HANDLE_VALUE;
-    }
-
-    std::string directory;
-    std::string wildcard;
-    if (!renegade_osdep::Resolve_Find_Pattern(pattern, directory, wildcard)) {
-        return INVALID_HANDLE_VALUE;
-    }
-
-    auto * handle = new renegade_osdep::CompatFindHandle{};
-    handle->index = 0;
-
-    renegade_osdep::Collect_Matching_Paths(directory, wildcard, handle->entries);
-
-    if (handle->entries.empty()) {
-        delete handle;
-        return INVALID_HANDLE_VALUE;
-    }
-
-    renegade_osdep::Populate_Find_Data(handle->entries.front(), find_data);
-    return reinterpret_cast<HANDLE>(handle);
-}
-
-inline int32_t FindNextFile(HANDLE handle, WIN32_FIND_DATA * find_data)
-{
-    auto * find_handle = renegade_osdep::As_Find_Handle(handle);
-    if (find_handle == nullptr || find_data == nullptr) {
-        return FALSE;
-    }
-
-    ++find_handle->index;
-    if (find_handle->index >= find_handle->entries.size()) {
-        return FALSE;
-    }
-
-    renegade_osdep::Populate_Find_Data(find_handle->entries[find_handle->index], find_data);
-    return TRUE;
-}
-
-inline int32_t FindClose(HANDLE handle)
-{
-    auto * find_handle = renegade_osdep::As_Find_Handle(handle);
-    if (find_handle == nullptr || handle == INVALID_HANDLE_VALUE) {
-        return FALSE;
-    }
-
-    delete find_handle;
-    return TRUE;
-}
 
 inline int32_t GetComputerName(char * buffer, uint32_t * size)
 {
@@ -1982,41 +813,6 @@ inline void Add_Accelerator(HWND, HACCEL)
 {
 }
 
-inline uint32_t GetFileAttributes(const char * filename)
-{
-    if (filename != nullptr) {
-        uint32_t attributes = 0;
-        if (renegade_emscripten_assets::Get_File_Attributes(renegade_osdep::Normalize_Path(filename), attributes)) {
-            return attributes;
-        }
-    }
-
-    std::string resolved_path;
-    if (!renegade_osdep::Resolve_Existing_Path(filename, resolved_path)) {
-        return INVALID_FILE_ATTRIBUTES;
-    }
-
-    SDL_PathInfo info = {};
-    if (!renegade_osdep::Get_Path_Info(resolved_path.c_str(), &info)) {
-        return INVALID_FILE_ATTRIBUTES;
-    }
-
-    uint32_t attributes = 0;
-    if (info.type == SDL_PATHTYPE_DIRECTORY) {
-        attributes |= FILE_ATTRIBUTE_DIRECTORY;
-    }
-
-    if (info.type == SDL_PATHTYPE_FILE) {
-        SDL_IOStream * stream = SDL_IOFromFile(resolved_path.c_str(), "rb+");
-        if (stream == nullptr) {
-            attributes |= FILE_ATTRIBUTE_READONLY;
-        } else {
-            SDL_CloseIO(stream);
-        }
-    }
-
-    return attributes;
-}
 
 inline uint32_t GetCurrentDirectory(uint32_t buffer_length, char * buffer)
 {
@@ -2025,7 +821,10 @@ inline uint32_t GetCurrentDirectory(uint32_t buffer_length, char * buffer)
         return 0;
     }
 
-    const std::string normalized = renegade_osdep::Trim_Trailing_Path_Separators(cwd);
+    std::string normalized(cwd);
+    while (normalized.size() > 1 && normalized.back() == '/') {
+        normalized.pop_back();
+    }
     SDL_free(cwd);
 
     const std::string output = normalized.empty() ? std::string("/") : normalized;
@@ -2037,112 +836,10 @@ inline uint32_t GetCurrentDirectory(uint32_t buffer_length, char * buffer)
     return static_cast<uint32_t>(std::min<std::size_t>(output.size(), buffer_length > 0 ? buffer_length - 1 : 0));
 }
 
-inline bool FileTimeToDosDateTime(const FILETIME * file_time, uint16_t * dos_date, uint16_t * dos_time)
-{
-    if (file_time == nullptr || dos_date == nullptr || dos_time == nullptr) {
-        return false;
-    }
 
-    SDL_Time time_value = SDL_TimeFromWindows(file_time->dwLowDateTime, file_time->dwHighDateTime);
-    SDL_DateTime date_time = {};
-    if (!SDL_TimeToDateTime(time_value, &date_time, true)) {
-        return false;
-    }
 
-    const int year = std::clamp(date_time.year, 1980, 2107);
-    *dos_date =
-        static_cast<uint16_t>(((year - 1980) << 9) |
-        (std::clamp(date_time.month, 1, 12) << 5) |
-        std::clamp(date_time.day, 1, 31));
-    *dos_time =
-        static_cast<uint16_t>((std::clamp(date_time.hour, 0, 23) << 11) |
-        (std::clamp(date_time.minute, 0, 59) << 5) |
-        std::clamp(date_time.second / 2, 0, 29));
-    return true;
-}
 
-inline bool DosDateTimeToFileTime(uint16_t dos_date, uint16_t dos_time, FILETIME * file_time)
-{
-    if (file_time == nullptr) {
-        return false;
-    }
 
-    SDL_DateTime date_time = {};
-    date_time.year = 1980 + ((dos_date >> 9) & 0x7F);
-    date_time.month = (dos_date >> 5) & 0x0F;
-    date_time.day = dos_date & 0x1F;
-    date_time.hour = (dos_time >> 11) & 0x1F;
-    date_time.minute = (dos_time >> 5) & 0x3F;
-    date_time.second = (dos_time & 0x1F) * 2;
-
-    SDL_Time time_value = 0;
-    if (!SDL_DateTimeToTime(&date_time, &time_value)) {
-        return false;
-    }
-
-    SDL_TimeToWindows(time_value, &file_time->dwLowDateTime, &file_time->dwHighDateTime);
-    return true;
-}
-
-inline int32_t SetFileTime(HANDLE handle, const FILETIME *, const FILETIME *, const FILETIME *)
-{
-    auto * file_handle = renegade_osdep::As_File_Handle(handle);
-    if (file_handle == nullptr || file_handle->stream == nullptr) {
-        return FALSE;
-    }
-
-    return renegade_osdep::Flush_C_File(file_handle->stream) ? TRUE : FALSE;
-}
-
-inline int32_t GetFileInformationByHandle(HANDLE handle, BY_HANDLE_FILE_INFORMATION * info)
-{
-    auto * file_handle = renegade_osdep::As_File_Handle(handle);
-    if (file_handle == nullptr || file_handle->stream == nullptr || info == nullptr) {
-        return FALSE;
-    }
-
-    if (file_handle->path.empty()) {
-        return FALSE;
-    }
-
-    SDL_PathInfo path_info = {};
-    if (!renegade_osdep::Get_Path_Info(file_handle->path.c_str(), &path_info)) {
-        return FALSE;
-    }
-
-    std::memset(info, 0, sizeof(*info));
-    SDL_TimeToWindows(path_info.modify_time, &info->ftLastWriteTime.dwLowDateTime, &info->ftLastWriteTime.dwHighDateTime);
-    return TRUE;
-}
-
-inline uint32_t SetFilePointer(HANDLE handle, int32_t distance, int32_t *, uint32_t move_method)
-{
-    auto * file_handle = renegade_osdep::As_File_Handle(handle);
-    if (file_handle == nullptr || file_handle->stream == nullptr) {
-        return 0xFFFFFFFFu;
-    }
-
-    int origin = SEEK_SET;
-    switch (move_method) {
-        case FILE_BEGIN:
-            origin = SEEK_SET;
-            break;
-        case FILE_END:
-            origin = SEEK_END;
-            break;
-        case FILE_CURRENT:
-        default:
-            origin = SEEK_CUR;
-            break;
-    }
-
-    const bool success = renegade_osdep::Seek_C_File(file_handle->stream, distance, origin);
-    if (!success) {
-        return 0xFFFFFFFFu;
-    }
-    const Sint64 position = renegade_osdep::Tell_C_File(file_handle->stream);
-    return position >= 0 ? static_cast<uint32_t>(position) : 0xFFFFFFFFu;
-}
 
 inline int stricmp(const char * lhs, const char * rhs)
 {
@@ -2626,5 +1323,740 @@ inline int MultiByteToWideChar(
 }
 
 #endif // _WIN32
+
+#include <SDL3/SDL_filesystem.h>
+#include <SDL3/SDL_iostream.h>
+#include <SDL3/SDL_time.h>
+#include "gamefilesystem.h"
+
+namespace renegade_osdep {
+
+struct CompatFileHandle {
+    SDL_IOStream *stream;
+};
+
+struct CompatFindHandle {
+    std::vector<std::string> entries;
+    std::size_t index;
+};
+
+inline std::string Normalize_Path(const char * path)
+{
+    if (path == nullptr) {
+        return std::string();
+    }
+
+    std::string normalized(path);
+    std::replace(normalized.begin(), normalized.end(), '\\', '/');
+    return normalized;
+}
+
+inline bool Is_Path_Separator(char ch)
+{
+    return (ch == '/') || (ch == '\\');
+}
+
+inline std::string Trim_Trailing_Path_Separators(const std::string & path)
+{
+    if (path.empty()) {
+        return path;
+    }
+
+    std::size_t end = path.size();
+    while (end > 1 && Is_Path_Separator(path[end - 1])) {
+        --end;
+    }
+    return path.substr(0, end);
+}
+
+inline std::string Join_Path(const std::string & parent, const std::string & child)
+{
+    if (parent.empty()) {
+        return child;
+    }
+    if (child.empty()) {
+        return parent;
+    }
+    if (parent.size() == 1 && Is_Path_Separator(parent[0])) {
+        return parent + child;
+    }
+    if (Is_Path_Separator(parent[parent.size() - 1])) {
+        return parent + child;
+    }
+    return parent + "/" + child;
+}
+
+inline std::string Get_Parent_Path(const std::string & path)
+{
+    const std::string normalized = Trim_Trailing_Path_Separators(Normalize_Path(path.c_str()));
+    if (normalized.empty()) {
+        return std::string();
+    }
+
+    const std::size_t separator = normalized.find_last_of('/');
+    if (separator == std::string::npos) {
+        return ".";
+    }
+    if (separator == 0) {
+        return "/";
+    }
+    return normalized.substr(0, separator);
+}
+
+inline std::string Get_Filename_Part(const std::string & path)
+{
+    const std::string normalized = Trim_Trailing_Path_Separators(Normalize_Path(path.c_str()));
+    const std::size_t separator = normalized.find_last_of('/');
+    if (separator == std::string::npos) {
+        return normalized;
+    }
+    if (separator + 1 >= normalized.size()) {
+        return std::string();
+    }
+    return normalized.substr(separator + 1);
+}
+
+inline std::string Get_Path_Extension(const std::string & path)
+{
+    const std::string filename = Get_Filename_Part(path);
+    const std::size_t dot = filename.find_last_of('.');
+    if (dot == std::string::npos) {
+        return std::string();
+    }
+    return filename.substr(dot);
+}
+
+inline std::string Get_Path_Stem(const std::string & path)
+{
+    const std::string filename = Get_Filename_Part(path);
+    const std::size_t dot = filename.find_last_of('.');
+    if (dot == std::string::npos) {
+        return filename;
+    }
+    return filename.substr(0, dot);
+}
+
+inline bool Get_Path_Info(const char *path, SDL_PathInfo *info)
+{
+    return SDL_EMFS_GetPathInfo(Game_File_Context(), SDL_EMFS_ROOT_USER, path, info)
+        || SDL_EMFS_GetPathInfo(Game_File_Context(), SDL_EMFS_ROOT_ASSET, path, info);
+}
+
+inline bool Path_Exists(const std::string & path)
+{
+    return Get_Path_Info(path.c_str(), nullptr);
+}
+
+inline bool Path_Is_Directory(const std::string & path)
+{
+    SDL_PathInfo info = {};
+    return Get_Path_Info(path.c_str(), &info) && info.type == SDL_PATHTYPE_DIRECTORY;
+}
+
+inline bool Path_Is_Regular_File(const std::string & path)
+{
+    SDL_PathInfo info = {};
+    return Get_Path_Info(path.c_str(), &info) && info.type == SDL_PATHTYPE_FILE;
+}
+
+inline SDL_EnumerationResult SDLCALL Collect_Directory_Entry(void *userdata, const char *, const char *fname)
+{
+    static_cast<std::vector<std::string> *>(userdata)->emplace_back(fname);
+    return SDL_ENUM_CONTINUE;
+}
+
+inline bool Collect_Directory_Entries(const std::string &directory, std::vector<std::string> &entries)
+{
+    entries.clear();
+    const bool user = SDL_EMFS_EnumerateDirectory(Game_File_Context(), SDL_EMFS_ROOT_USER,
+        directory.c_str(), Collect_Directory_Entry, &entries);
+    const bool asset = SDL_EMFS_EnumerateDirectory(Game_File_Context(), SDL_EMFS_ROOT_ASSET,
+        directory.c_str(), Collect_Directory_Entry, &entries);
+    std::sort(entries.begin(), entries.end());
+    entries.erase(std::unique(entries.begin(), entries.end()), entries.end());
+    return user || asset;
+}
+
+inline char Fold_Wildcard_Char(char ch)
+{
+    return static_cast<char>(::tolower(static_cast<unsigned char>(ch)));
+}
+
+inline bool Wildcard_Matches_Case_Insensitive(const char * pattern, const char * text)
+{
+    if (pattern == nullptr || text == nullptr) {
+        return false;
+    }
+
+    const char * star_pattern = nullptr;
+    const char * star_text = nullptr;
+    while (*text != '\0') {
+        if (*pattern == '*') {
+            do {
+                ++pattern;
+            } while (*pattern == '*');
+
+            if (*pattern == '\0') {
+                return true;
+            }
+
+            star_pattern = pattern;
+            star_text = text;
+            continue;
+        }
+
+        if (*pattern == '?' || Fold_Wildcard_Char(*pattern) == Fold_Wildcard_Char(*text)) {
+            ++pattern;
+            ++text;
+            continue;
+        }
+
+        if (star_pattern != nullptr) {
+            pattern = star_pattern;
+            text = ++star_text;
+            continue;
+        }
+
+        return false;
+    }
+
+    while (*pattern == '*') {
+        ++pattern;
+    }
+
+    return *pattern == '\0';
+}
+
+inline SDL_IOStream * Open_C_File(const char *filename, const char *mode)
+{
+    // SDL uses binary modes; legacy callers also pass the stdio 't' flag.
+    std::string io_mode(mode);
+    io_mode.erase(std::remove(io_mode.begin(), io_mode.end(), 't'), io_mode.end());
+    return SDL_EMFS_OpenIO(Game_File_Context(), SDL_EMFS_ROOT_USER, filename, io_mode.c_str());
+}
+
+inline SDL_IOStream * Open_C_File(const std::string & filename, const char * mode)
+{
+    return Open_C_File(filename.c_str(), mode);
+}
+
+inline SDL_IOStream * Open_C_File_Read_Write(const char *filename)
+{
+    SDL_IOStream *file = Open_C_File(filename, "rb+");
+    return file ? file : Open_C_File(filename, "wb+");
+}
+
+inline std::size_t Read_C_File(SDL_IOStream * file, void * buffer, std::size_t byte_count)
+{
+    if (file == nullptr || (buffer == nullptr && byte_count != 0)) {
+        errno = EINVAL;
+        return 0;
+    }
+
+    return SDL_ReadIO(file, buffer, byte_count);
+}
+
+inline std::size_t Write_C_File(SDL_IOStream * file, const void * buffer, std::size_t byte_count)
+{
+    if (file == nullptr || (buffer == nullptr && byte_count != 0)) {
+        errno = EINVAL;
+        return 0;
+    }
+
+    return SDL_WriteIO(file, buffer, byte_count);
+}
+
+inline Sint64 Tell_C_File(SDL_IOStream * file)
+{
+    if (file == nullptr) {
+        errno = EINVAL;
+        return -1;
+    }
+
+    return SDL_TellIO(file);
+}
+
+inline bool Seek_C_File(SDL_IOStream * file, Sint64 offset, int origin)
+{
+    if (file == nullptr) {
+        errno = EINVAL;
+        return false;
+    }
+
+    SDL_IOWhence whence = SDL_IO_SEEK_CUR;
+    switch (origin) {
+        case SEEK_SET:
+            whence = SDL_IO_SEEK_SET;
+            break;
+        case SEEK_END:
+            whence = SDL_IO_SEEK_END;
+            break;
+        case SEEK_CUR:
+        default:
+            whence = SDL_IO_SEEK_CUR;
+            break;
+    }
+
+    return SDL_SeekIO(file, offset, whence) >= 0;
+}
+
+inline Sint64 Get_C_File_Size(SDL_IOStream * file)
+{
+    if (file == nullptr) {
+        errno = EINVAL;
+        return -1;
+    }
+    return SDL_GetIOSize(file);
+}
+
+inline bool Flush_C_File(SDL_IOStream * file)
+{
+    if (file == nullptr) {
+        errno = EINVAL;
+        return false;
+    }
+
+    return SDL_FlushIO(file);
+}
+
+inline bool Is_C_File_EOF(SDL_IOStream * file)
+{
+    return file != nullptr && SDL_GetIOStatus(file) == SDL_IO_STATUS_EOF;
+}
+
+inline bool Has_C_File_Error(SDL_IOStream * file)
+{
+    if (file == nullptr) {
+        return true;
+    }
+
+    const SDL_IOStatus status = SDL_GetIOStatus(file);
+    return status == SDL_IO_STATUS_ERROR || status == SDL_IO_STATUS_NOT_READY || status == SDL_IO_STATUS_READONLY || status == SDL_IO_STATUS_WRITEONLY;
+}
+
+inline int Close_C_File(SDL_IOStream * file)
+{
+    if (file == nullptr) {
+        errno = EINVAL;
+        return EOF;
+    }
+
+    return SDL_CloseIO(file) ? 0 : EOF;
+}
+
+inline char * Get_C_File_Line(char * buffer, std::size_t buffer_size, SDL_IOStream * file)
+{
+    if (buffer == nullptr || buffer_size == 0 || file == nullptr) {
+        errno = EINVAL;
+        return nullptr;
+    }
+
+    std::size_t count = 0;
+    while (count + 1 < buffer_size) {
+        char ch = '\0';
+        const std::size_t bytes_read = Read_C_File(file, &ch, 1);
+        if (bytes_read == 0) {
+            break;
+        }
+
+        buffer[count++] = ch;
+        if (ch == '\n') {
+            break;
+        }
+    }
+
+    if (count == 0) {
+        return nullptr;
+    }
+
+    buffer[count] = '\0';
+    return buffer;
+}
+
+inline int VPrintf_C_File(SDL_IOStream * file, const char * format, va_list arguments)
+{
+    if (file == nullptr || format == nullptr) {
+        errno = EINVAL;
+        return -1;
+    }
+
+    char * text = nullptr;
+    const int length = SDL_vasprintf(&text, format, arguments);
+    if (length < 0 || text == nullptr) {
+        return -1;
+    }
+
+    const std::size_t bytes_written = Write_C_File(file, text, static_cast<std::size_t>(length));
+    SDL_free(text);
+    return bytes_written == static_cast<std::size_t>(length) ? length : -1;
+}
+
+inline int Printf_C_File(SDL_IOStream * file, const char * format, ...)
+{
+    va_list arguments;
+    va_start(arguments, format);
+    const int result = VPrintf_C_File(file, format, arguments);
+    va_end(arguments);
+    return result;
+}
+
+inline int Put_C_File_Char(int ch, SDL_IOStream * file)
+{
+    const unsigned char value = static_cast<unsigned char>(ch);
+    return Write_C_File(file, &value, 1) == 1 ? ch : EOF;
+}
+
+inline bool Read_Entire_File(const char * filename, std::vector<uint8_t> & contents)
+{
+    contents.clear();
+
+    SDL_IOStream * file = Open_C_File(filename, "rb");
+    if (file == nullptr) {
+        return false;
+    }
+
+    size_t data_size = 0;
+    void * data = SDL_LoadFile_IO(file, &data_size, true);
+    if (data == nullptr) {
+        return false;
+    }
+
+    contents.resize(data_size);
+    if (data_size > 0) {
+        std::memcpy(contents.data(), data, data_size);
+    }
+    SDL_free(data);
+    return true;
+}
+
+inline bool Read_Entire_File(const std::string & filename, std::vector<uint8_t> & contents)
+{
+    return Read_Entire_File(filename.c_str(), contents);
+}
+
+inline bool Resolve_Find_Pattern(const char * pattern, std::string & directory, std::string & wildcard)
+{
+    const std::string normalized = Normalize_Path(pattern);
+    if (normalized.empty()) {
+        return false;
+    }
+
+    wildcard = Get_Filename_Part(normalized);
+    std::string raw_directory = Get_Parent_Path(normalized);
+    if (raw_directory.empty()) {
+        raw_directory = ".";
+    }
+
+    directory = raw_directory;
+    return Path_Is_Directory(directory);
+}
+
+inline void Populate_Find_Data(const std::string & entry_path, WIN32_FIND_DATA * find_data)
+{
+    if (find_data == nullptr) {
+        return;
+    }
+
+    std::memset(find_data, 0, sizeof(*find_data));
+    std::snprintf(find_data->cFileName, sizeof(find_data->cFileName), "%s", Get_Filename_Part(entry_path).c_str());
+
+    SDL_PathInfo info = {};
+    if (!Get_Path_Info(entry_path.c_str(), &info)) {
+        return;
+    }
+
+    if (info.type == SDL_PATHTYPE_DIRECTORY) {
+        find_data->dwFileAttributes |= FILE_ATTRIBUTE_DIRECTORY;
+    }
+
+    Uint32 low, high;
+    SDL_TimeToWindows(info.modify_time, &low, &high);
+    find_data->ftLastWriteTime.dwLowDateTime = low;
+    find_data->ftLastWriteTime.dwHighDateTime = high;
+}
+
+inline bool Collect_Matching_Paths(const std::string & directory, const std::string & wildcard, std::vector<std::string> & paths)
+{
+    paths.clear();
+
+    std::vector<std::string> entries;
+    if (!Collect_Directory_Entries(directory, entries)) {
+        return false;
+    }
+
+    const char * effective_wildcard = wildcard.c_str();
+    if (::strcasecmp(effective_wildcard, "*.*") == 0) {
+        effective_wildcard = "*";
+    }
+
+    paths.reserve(entries.size());
+    for (const std::string & entry : entries) {
+        if (effective_wildcard[0] == '\0' || Wildcard_Matches_Case_Insensitive(effective_wildcard, entry.c_str())) {
+            paths.push_back(Join_Path(directory, entry));
+        }
+    }
+
+    return true;
+}
+
+inline bool Collect_Regular_Files_Recursive(const std::string & directory, std::vector<std::string> & files)
+{
+    std::vector<std::string> entries;
+    if (!Collect_Directory_Entries(directory, entries)) {
+        return false;
+    }
+
+    for (const std::string & entry : entries) {
+        const std::string full_path = Join_Path(directory, entry);
+        SDL_PathInfo info = {};
+        if (!Get_Path_Info(full_path.c_str(), &info)) {
+            continue;
+        }
+
+        if (info.type == SDL_PATHTYPE_DIRECTORY) {
+            Collect_Regular_Files_Recursive(full_path, files);
+        } else if (info.type == SDL_PATHTYPE_FILE) {
+            files.push_back(full_path);
+        }
+    }
+
+    return true;
+}
+
+inline bool Create_Directory_Tree(const std::string &path)
+{
+    return SDL_EMFS_CreateUserDirectory(Game_File_Context(), path.c_str());
+}
+
+inline CompatFileHandle * As_File_Handle(HANDLE handle)
+{
+    return reinterpret_cast<CompatFileHandle *>(handle);
+}
+
+inline CompatFindHandle * As_Find_Handle(HANDLE handle)
+{
+    return reinterpret_cast<CompatFindHandle *>(handle);
+}
+
+} // namespace renegade_osdep
+
+inline int Renegade_DeleteFile(const char *filename)
+{
+    return SDL_EMFS_RemoveUserPath(renegade_osdep::Game_File_Context(), filename);
+}
+
+inline int Renegade_MoveFile(const char *existing_filename, const char *new_filename)
+{
+    return SDL_EMFS_RenameUserPath(renegade_osdep::Game_File_Context(), existing_filename, new_filename);
+}
+
+inline int32_t Renegade_CreateDirectory(const char *path, void *)
+{
+    return SDL_EMFS_CreateUserDirectory(renegade_osdep::Game_File_Context(), path);
+}
+
+inline HANDLE Renegade_CreateFile(const char * filename, uint32_t desired_access, uint32_t, void *, uint32_t creation_disposition, uint32_t, HANDLE)
+{
+    if (filename == nullptr) {
+        errno = EINVAL;
+        return INVALID_HANDLE_VALUE;
+    }
+
+    const bool wants_write = (desired_access & GENERIC_WRITE) != 0 || creation_disposition == CREATE_ALWAYS || creation_disposition == CREATE_NEW;
+
+    const std::string path(filename);
+    const bool exists = renegade_osdep::Path_Exists(path);
+
+    if (!exists) {
+        if (creation_disposition == OPEN_EXISTING) {
+            errno = ENOENT;
+            return INVALID_HANDLE_VALUE;
+        }
+
+    }
+
+    if (creation_disposition == CREATE_NEW && exists) {
+        errno = EEXIST;
+        return INVALID_HANDLE_VALUE;
+    }
+
+    const char * mode = wants_write ? "wb+" : "rb";
+    if ((creation_disposition == OPEN_EXISTING || creation_disposition == OPEN_ALWAYS) && wants_write) {
+        mode = exists ? "rb+" : "wb+";
+    }
+
+    SDL_IOStream * file = renegade_osdep::Open_C_File(path, mode);
+    if (file == nullptr) {
+        return INVALID_HANDLE_VALUE;
+    }
+
+    auto * handle = new renegade_osdep::CompatFileHandle{file};
+    return reinterpret_cast<HANDLE>(handle);
+}
+
+
+inline uint32_t Renegade_GetFileSize(HANDLE handle, uint32_t *)
+{
+    auto * file_handle = renegade_osdep::As_File_Handle(handle);
+    if (file_handle == nullptr || file_handle->stream == nullptr) {
+        return 0xFFFFFFFFu;
+    }
+
+    const Sint64 size = renegade_osdep::Get_C_File_Size(file_handle->stream);
+    if (size < 0 || size > 0xFFFFFFFFll) {
+        return 0xFFFFFFFFu;
+    }
+    return static_cast<uint32_t>(size);
+}
+
+
+inline int32_t Renegade_WriteFile(HANDLE handle, const void * buffer, uint32_t bytes_to_write, uint32_t * bytes_written, void *)
+{
+    auto * file_handle = renegade_osdep::As_File_Handle(handle);
+    if (file_handle == nullptr || file_handle->stream == nullptr) {
+        return FALSE;
+    }
+
+    const std::size_t written = renegade_osdep::Write_C_File(file_handle->stream, buffer, bytes_to_write);
+    if (bytes_written != nullptr) {
+        *bytes_written = static_cast<uint32_t>(written);
+    }
+
+    return written == bytes_to_write ? TRUE : FALSE;
+}
+
+
+inline int32_t Renegade_ReadFile(HANDLE handle, void * buffer, uint32_t bytes_to_read, uint32_t * bytes_read, void *)
+{
+    auto * file_handle = renegade_osdep::As_File_Handle(handle);
+    if (file_handle == nullptr || file_handle->stream == nullptr) {
+        return FALSE;
+    }
+
+    const std::size_t read = renegade_osdep::Read_C_File(file_handle->stream, buffer, bytes_to_read);
+    if (bytes_read != nullptr) {
+        *bytes_read = static_cast<uint32_t>(read);
+    }
+
+    return read == bytes_to_read ? TRUE : FALSE;
+}
+
+
+inline int32_t Renegade_CloseHandle(HANDLE handle)
+{
+    auto * file_handle = renegade_osdep::As_File_Handle(handle);
+    if (handle == INVALID_HANDLE_VALUE || file_handle == nullptr) {
+        return FALSE;
+    }
+
+    const int result = (file_handle->stream != nullptr) ? renegade_osdep::Close_C_File(file_handle->stream) : 0;
+    delete file_handle;
+    return result == 0 ? TRUE : FALSE;
+}
+
+
+inline HANDLE Renegade_FindFirstFile(const char * pattern, WIN32_FIND_DATA * find_data)
+{
+    if (pattern == nullptr || find_data == nullptr) {
+        return INVALID_HANDLE_VALUE;
+    }
+
+    std::string directory;
+    std::string wildcard;
+    if (!renegade_osdep::Resolve_Find_Pattern(pattern, directory, wildcard)) {
+        return INVALID_HANDLE_VALUE;
+    }
+
+    auto * handle = new renegade_osdep::CompatFindHandle{};
+    handle->index = 0;
+
+    renegade_osdep::Collect_Matching_Paths(directory, wildcard, handle->entries);
+
+    if (handle->entries.empty()) {
+        delete handle;
+        return INVALID_HANDLE_VALUE;
+    }
+
+    renegade_osdep::Populate_Find_Data(handle->entries.front(), find_data);
+    return reinterpret_cast<HANDLE>(handle);
+}
+
+
+inline int32_t Renegade_FindNextFile(HANDLE handle, WIN32_FIND_DATA * find_data)
+{
+    auto * find_handle = renegade_osdep::As_Find_Handle(handle);
+    if (find_handle == nullptr || find_data == nullptr) {
+        return FALSE;
+    }
+
+    ++find_handle->index;
+    if (find_handle->index >= find_handle->entries.size()) {
+        return FALSE;
+    }
+
+    renegade_osdep::Populate_Find_Data(find_handle->entries[find_handle->index], find_data);
+    return TRUE;
+}
+
+
+inline int32_t Renegade_FindClose(HANDLE handle)
+{
+    auto * find_handle = renegade_osdep::As_Find_Handle(handle);
+    if (find_handle == nullptr || handle == INVALID_HANDLE_VALUE) {
+        return FALSE;
+    }
+
+    delete find_handle;
+    return TRUE;
+}
+
+
+inline uint32_t Renegade_GetFileAttributes(const char *filename)
+{
+    SDL_PathInfo info = {};
+    const bool user = SDL_EMFS_GetPathInfo(renegade_osdep::Game_File_Context(), SDL_EMFS_ROOT_USER, filename, &info);
+    if (!user && !SDL_EMFS_GetPathInfo(renegade_osdep::Game_File_Context(), SDL_EMFS_ROOT_ASSET, filename, &info)) {
+        return INVALID_FILE_ATTRIBUTES;
+    }
+    return (info.type == SDL_PATHTYPE_DIRECTORY ? FILE_ATTRIBUTE_DIRECTORY : 0)
+        | (user ? 0 : FILE_ATTRIBUTE_READONLY);
+}
+
+
+
+inline uint32_t Renegade_SetFilePointer(HANDLE handle, int32_t distance, int32_t *, uint32_t move_method)
+{
+    auto * file_handle = renegade_osdep::As_File_Handle(handle);
+    if (file_handle == nullptr || file_handle->stream == nullptr) {
+        return 0xFFFFFFFFu;
+    }
+
+    int origin = SEEK_SET;
+    switch (move_method) {
+        case FILE_BEGIN:
+            origin = SEEK_SET;
+            break;
+        case FILE_END:
+            origin = SEEK_END;
+            break;
+        case FILE_CURRENT:
+        default:
+            origin = SEEK_CUR;
+            break;
+    }
+
+    const bool success = renegade_osdep::Seek_C_File(file_handle->stream, distance, origin);
+    if (!success) {
+        return 0xFFFFFFFFu;
+    }
+    const Sint64 position = renegade_osdep::Tell_C_File(file_handle->stream);
+    return position >= 0 ? static_cast<uint32_t>(position) : 0xFFFFFFFFu;
+}
+
+
+#ifndef _WIN32
+// Non-file legacy handles are only used in disabled Windows integrations.
+inline int32_t CloseHandle(HANDLE handle) { return Renegade_CloseHandle(handle); }
+#endif
 
 #endif

@@ -31,7 +31,7 @@ COPY --from=host-shaderc /build-host/bin/shaderc /usr/local/bin/renegade-shaderc
 
 ARG CMAKE_BUILD_TYPE=RelWithDebInfo
 ARG RENEGADE_EMSCRIPTEN_BUILD_DIR=/src/build-docker-em
-ARG RENEGADE_EMSCRIPTEN_DATA_ROOT=/src/Renegade
+ARG RENEGADE_GAME_DATA_ROOT=/src/Renegade
 
 RUN --mount=type=cache,target=/root/.cache/emscripten \
     emcmake cmake -S /src -B "${RENEGADE_EMSCRIPTEN_BUILD_DIR}" \
@@ -40,9 +40,7 @@ RUN --mount=type=cache,target=/root/.cache/emscripten \
         -DRENEGADE_ENABLE_ASAN=OFF \
         -DRENEGADE_ENABLE_UBSAN=OFF \
         -DRENEGADE_ENABLE_TSAN=OFF \
-        -DRENEGADE_EMSCRIPTEN_PACKAGE_GAME_DATA=ON \
-        -DRENEGADE_EMSCRIPTEN_LAZY_FETCH_GAME_DATA=ON \
-        -DRENEGADE_EMSCRIPTEN_DATA_ROOT="${RENEGADE_EMSCRIPTEN_DATA_ROOT}" \
+        -DRENEGADE_GAME_DATA_ROOT="${RENEGADE_GAME_DATA_ROOT}" \
         -DRENEGADE_EMSCRIPTEN_ALLOW_MEMORY_GROWTH=ON \
     && cmake --build "${RENEGADE_EMSCRIPTEN_BUILD_DIR}" -j20
 
@@ -52,32 +50,20 @@ WORKDIR /bundle
 
 COPY --from=emscripten-build ${RENEGADE_EMSCRIPTEN_BUILD_DIR}/bin/ ./
 
-RUN rm -rf Renegade-assets
+RUN mkdir -p /runtime-assets \
+    && cp -a Renegade-assets/generated Renegade-assets/code Renegade-assets/.sdl-emfs /runtime-assets/ \
+    && rm -rf Renegade-assets \
+    && mv /runtime-assets Renegade-assets
 
 FROM ${ALPINE_IMAGE} AS game-data-bundle
 WORKDIR /work
-
+RUN apk add --no-cache python3
 COPY --from=game-data . ./Renegade/
-
-RUN mkdir -p /bundle/Data \
-    && cp -a Renegade/Data/. /bundle/Data/ \
-    && for dir in HTML Internet; do \
-        if [ -d "Renegade/${dir}" ]; then \
-            mkdir -p "/bundle/${dir}" \
-            && cp -a "Renegade/${dir}/." "/bundle/${dir}/"; \
-        fi; \
-    done \
-    && find Renegade -mindepth 1 -maxdepth 1 -type f \
-        ! -iname '*.exe' \
-        ! -iname '*.dll' \
-        ! -iname '*.asi' \
-        ! -iname '*.m3d' \
-        ! -iname '*.bmp' \
-        ! -iname '*.ico' \
-        ! -iname '*.doc' \
-        ! -iname '*.xml' \
-        ! -iname '*.vdf' \
-        -exec cp -a {} /bundle/ \;
+COPY cmake/stage_game_assets.py ./cmake/
+COPY external/SDL_emfs/tools/emscripten_asset_server.py ./external/SDL_emfs/tools/
+RUN python3 cmake/stage_game_assets.py \
+        --data /work/Renegade --source /work --shaders /work/unused \
+        --output /bundle --data-only
 
 FROM ${NGINX_IMAGE} AS nginx-runtime-base
 
