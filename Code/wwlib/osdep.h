@@ -1529,6 +1529,8 @@ inline bool Wildcard_Matches_Case_Insensitive(const char * pattern, const char *
 
 inline SDL_IOStream * Open_C_File(const char *filename, const char *mode)
 {
+    // General file access stays seekable/streamed. Whole-file loads belong in
+    // dedicated small-resource consumers, not this shared archive/media path.
     // SDL uses binary modes; legacy callers also pass the stdio 't' flag.
     std::string io_mode(mode);
     io_mode.erase(std::remove(io_mode.begin(), io_mode.end(), 't'), io_mode.end());
@@ -1704,34 +1706,6 @@ inline int Put_C_File_Char(int ch, SDL_IOStream * file)
 {
     const unsigned char value = static_cast<unsigned char>(ch);
     return Write_C_File(file, &value, 1) == 1 ? ch : EOF;
-}
-
-inline bool Read_Entire_File(const char * filename, std::vector<uint8_t> & contents)
-{
-    contents.clear();
-
-    SDL_IOStream * file = Open_C_File(filename, "rb");
-    if (file == nullptr) {
-        return false;
-    }
-
-    size_t data_size = 0;
-    void * data = SDL_LoadFile_IO(file, &data_size, true);
-    if (data == nullptr) {
-        return false;
-    }
-
-    contents.resize(data_size);
-    if (data_size > 0) {
-        std::memcpy(contents.data(), data, data_size);
-    }
-    SDL_free(data);
-    return true;
-}
-
-inline bool Read_Entire_File(const std::string & filename, std::vector<uint8_t> & contents)
-{
-    return Read_Entire_File(filename.c_str(), contents);
 }
 
 inline bool Resolve_Find_Pattern(const char * pattern, std::string & directory, std::string & wildcard)

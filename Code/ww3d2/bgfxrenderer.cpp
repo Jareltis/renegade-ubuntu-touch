@@ -4830,32 +4830,26 @@ bgfx::ShaderHandle BgfxRenderer::Load_Shader(const char *shader_name)
         + "/";
 
     std::string shader_path = shader_directory + shader_name + ".bin";
-    SDL_IOStream *shader_file = renegade_osdep::Open_C_File(shader_path.c_str(), "rb");
-    if (shader_file == nullptr) {
+    // Generated shader binaries are small, dedicated resources. General game
+    // files (including MIX archives and movies) continue using seekable streams.
+    size_t shader_size = 0;
+    void *shader_data = SDL_EMFS_LoadFile(renegade_osdep::Game_File_Context(), SDL_EMFS_ROOT_USER, shader_path.c_str(), &shader_size);
+    if (shader_data == nullptr) {
         shader_path = shader_directory + shader_name + ".sc.bin";
-        shader_file = renegade_osdep::Open_C_File(shader_path.c_str(), "rb");
+        shader_data = SDL_EMFS_LoadFile(renegade_osdep::Game_File_Context(), SDL_EMFS_ROOT_USER, shader_path.c_str(), &shader_size);
     }
-    if (shader_file == nullptr) {
+    if (shader_data == nullptr) {
         WWDEBUG_SAY(("BgfxRenderer::Load_Shader unable to open '%s'\n", shader_path.c_str()));
         return BGFX_INVALID_HANDLE;
     }
 
-    const Sint64 shader_size = renegade_osdep::Get_C_File_Size(shader_file);
-    renegade_osdep::Seek_C_File(shader_file, 0, SEEK_SET);
-    if (shader_size <= 0) {
-        renegade_osdep::Close_C_File(shader_file);
+    if (shader_size == 0) {
+        SDL_free(shader_data);
         WWDEBUG_SAY(("BgfxRenderer::Load_Shader invalid shader size for '%s'\n", shader_path.c_str()));
         return BGFX_INVALID_HANDLE;
     }
 
-    std::vector<uint8_t> shader_data(static_cast<size_t>(shader_size));
-    const size_t read_size = renegade_osdep::Read_C_File(shader_file, shader_data.data(), shader_data.size());
-    renegade_osdep::Close_C_File(shader_file);
-    if (read_size != shader_data.size()) {
-        WWDEBUG_SAY(("BgfxRenderer::Load_Shader short read for '%s'\n", shader_path.c_str()));
-        return BGFX_INVALID_HANDLE;
-    }
-
-    const bgfx::Memory *shader_memory = bgfx::copy(shader_data.data(), static_cast<uint32_t>(shader_data.size()));
+    const bgfx::Memory *shader_memory = bgfx::copy(shader_data, static_cast<uint32_t>(shader_size));
+    SDL_free(shader_data);
     return bgfx::createShader(shader_memory);
 }

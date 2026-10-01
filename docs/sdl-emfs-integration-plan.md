@@ -59,9 +59,11 @@ Paths passed to SDL_emfs are logical and root-relative, such as
 `Data/always.dat`, not native absolute paths. The library normalizes separators
 and lowercase ASCII names and resolves actual case natively.
 
-Use whole-file loading for small or moderate standalone files, not large MIX
-archives. Avoid an explicit flush immediately before a writable close when the
-close already provides the required durability boundary.
+Use whole-file loading only in dedicated known-small resource consumers, not
+general file opens, archives, or media. Renegade's generated-shader loader opts
+into it; MIX/Bink/audio paths stay streamed. Do not classify arbitrary files by
+extension, whitelist, or automatic size-based promotion. Avoid an explicit flush
+immediately before a writable close when close already provides durability.
 
 ## Library corrections before integration
 
@@ -121,14 +123,12 @@ Renegade cache, it survives file closure, but this default may still thrash unde
 archive access. Measure reuse and choose an explicit bounded capacity for
 Renegade; do not retain entire archives by default.
 
-Background persistence still copies buffers and submits file-metadata and chunk
-transactions on the browser thread. Whole-file loads probe all expected chunks
-and allocate full results. Keep archive reads streamed and investigate redundant
-metadata writes/copies if measurements identify a significant burst cost.
-
-If a later integration chooses asynchronous loading, note that `SDL_EMFS_Pump`
-currently erases the front of a vector repeatedly and drains the entire pending
-batch. Avoid quadratic completion processing before using it for large bursts.
+The 2026-10-01 cache-audit follow-up removes redundant persistent metadata and
+explicit copies: one `{key, data}` write per owned chunk. Whole-file loads reuse
+partial coverage, populate the bounded memory cache, and copy cached chunks
+directly into the SDL result. Async Pump now walks its completion vector by
+index instead of repeatedly erasing the front. See the measurements and exact
+local dependency changes in [the integration report](sdl-emfs-integration-report.md).
 The initial blocking design does not require an asynchronous engine rewrite.
 
 ## Implementation phases

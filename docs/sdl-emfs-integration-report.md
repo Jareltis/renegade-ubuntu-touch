@@ -174,6 +174,79 @@ seconds and file size. Local preview uses `--nginx-etags`; the game's staging
 script creates that same manifest. This prevents nginx treating a valid
 `If-Range` as a version mismatch and returning an entire large archive.
 
+### Cache-audit follow-up (2026-10-01)
+
+The follow-up implements audit findings 4–6 and the small fix for finding 3.
+These are local changes in `external/SDL_emfs`; the game's 512 KiB chunk size,
+128-chunk memory limit, and one-chunk read-ahead policy are unchanged.
+
+- Whole-file loads preserve partial cache hits and fetch only missing ranges.
+  Fully cold files still use one HTTP request. Known disk misses are not probed
+  again before fetching, and existing in-flight range requests are reused.
+- Cold whole-file responses and IndexedDB hits populate the existing bounded
+  memory cache. Cached chunks copy directly into WASM rather than first building
+  another full-size JavaScript buffer. Whole responses are split into owned
+  chunks before caching; one surviving chunk cannot keep a large archive alive.
+- Each persistent chunk now needs one write transaction and only `{key, data}`.
+  The key already encodes all cache identity. The unused `files` store is no
+  longer created or written; old databases remain readable without a schema
+  migration. Path invalidation uses a bounded key-prefix cursor instead of
+  scanning every asset's records. Immutable owned chunk buffers are handed
+  directly to IndexedDB's structured clone, avoiding another explicit copy.
+- Removed unused JavaScript context/user-root fields and C++ chunk shift/mask
+  fields. Async completion delivery uses an advancing vector index rather than
+  repeatedly erasing its first element, preserving callback/queued-work order.
+
+Renegade's general file adapter remains streamed on both platforms. MIX readers,
+Bink and audio callback streams do not call the whole-file API. Only the
+dedicated generated-shader loader opts into `SDL_EMFS_LoadFile`; no filename,
+extension, or size whitelist was introduced. The generic whole-file
+adapter was removed, and its executable-version consumer now seeks to PE
+headers/resource entries and reads the fixed version fields rather than loading
+the executable into memory. These changes are file/render integration, not
+gameplay changes.
+
+Manual measurements in the rebuilt RelWithDebInfo browser library used a
+temporary isolated cache and a 13,895,440-byte movie **as a library diagnostic**;
+the game's movie decoder continues streaming it. Returned contents matched a
+SHA-256 of the HTTP body in every case, including the trailing-NUL contract:
+
+| Cache state | Load time | HTTP bytes | IndexedDB gets / puts |
+| --- | ---: | ---: | ---: |
+| Cold | 75.3 ms | 13,895,440 | 27 / 27 |
+| Memory-warm after cold load | 1.1 ms | 0 | 0 / 0 |
+| IndexedDB only | 24.4 ms | 0 | 27 / 0 |
+| Memory-warm after disk load | 1.0 ms | 0 | 0 / 0 |
+| One final chunk missing | 5.7 ms | 263,952 | 1 / 1 |
+
+The missing-chunk case returned one HTTP 206 for
+`bytes=13631488-13895439`, rather than the previous complete re-download.
+Every stored record contained only `data` and `key`, and all resident buffers
+owned at most one chunk. An overlapping explicit load/two HTTP-200 range
+fallbacks persisted each chunk once, respected a deliberately reduced two-chunk
+memory limit, returned correct bytes, and released all in-flight/full-body
+state. Legacy-format records remained readable; prefix invalidation removed
+the requested quoted/Unicode path while preserving its neighboring path.
+Both diagnostic databases were removed and the normal game state restored.
+
+The browser startup trace recorded 20 whole-file calls, all generated shader
+binaries; archives and both intro movies used the streaming path.
+
+Native Debug/ASAN/UBSAN and browser RelWithDebInfo/no-sanitizer builds passed
+with `-j20`; native dedicated headless smoke passed. Native and browser tutorial
+captures showed correct shaders, textures, Logan, targeting text, and HUD. The
+browser loading recording's early frames transitioned from the menu directly
+to the complete backdrop, without a visible white placeholder.
+
+This run did not establish a new 60 fps result. The collaborative preview
+reported itself not visible; the rendered sample was about 9 fps, but a separate
+requestAnimationFrame-only sample with the game paused was throttled to about
+1 Hz. Main-loop CPU work measured a median 4.3 ms with zero asset reads/chunk
+acquisitions during the sample. Thus this environment's frame rate is not a
+valid comparison with the earlier foreground 60 fps measurements. The preview
+also rejected pointer lock with a root-document `SecurityError`; loading and
+rendering continued. No renderer/frame-pacing changes were made in this follow-up.
+
 ## Delivery and removal of the previous integration
 
 `cmake/stage_game_assets.py` stages a complete lowercase runtime asset tree,

@@ -2,10 +2,9 @@
 #include "osdep.h"
 
 #include <algorithm>
-#include <chrono>
 #include <cstdint>
 #include <cstring>
-#include <filesystem>
+#include <memory>
 #include <vector>
 
 namespace
@@ -78,48 +77,18 @@ namespace
 	};
 #pragma pack(pop)
 
-	template <typename T>
-	const T * View_Struct(const std::vector<std::uint8_t> & file_data, std::size_t offset)
-	{
-		if (offset > file_data.size() || (file_data.size() - offset) < sizeof(T)) {
-			return nullptr;
-		}
+	using PE_Stream = std::unique_ptr<SDL_IOStream, decltype(&SDL_CloseIO)>;
 
-		return reinterpret_cast<const T *>(file_data.data() + offset);
+	template <typename T>
+	bool Read_Struct(SDL_IOStream *file, std::size_t offset, T &value)
+	{
+		return renegade_osdep::Seek_C_File(file, static_cast<Sint64>(offset), SEEK_SET)
+			&& renegade_osdep::Read_C_File(file, &value, sizeof(value)) == sizeof(value);
 	}
 
 	std::size_t Align_Up(std::size_t value, std::size_t alignment)
 	{
 		return (value + alignment - 1u) & ~(alignment - 1u);
-	}
-
-	bool Read_File(const char * filename, std::vector<std::uint8_t> & file_data)
-	{
-		if (filename == nullptr) {
-			return false;
-		}
-
-		return renegade_osdep::Read_Entire_File(filename, file_data);
-	}
-
-	bool Read_Uint16(const std::vector<std::uint8_t> & file_data, std::size_t offset, std::uint16_t & value)
-	{
-		if (offset > file_data.size() || (file_data.size() - offset) < sizeof(value)) {
-			return false;
-		}
-
-		std::memcpy(&value, file_data.data() + offset, sizeof(value));
-		return true;
-	}
-
-	bool Read_Uint32(const std::vector<std::uint8_t> & file_data, std::size_t offset, std::uint32_t & value)
-	{
-		if (offset > file_data.size() || (file_data.size() - offset) < sizeof(value)) {
-			return false;
-		}
-
-		std::memcpy(&value, file_data.data() + offset, sizeof(value));
-		return true;
 	}
 
 	bool Rva_To_File_Offset(const std::vector<WWLib_PE_Section_Header> & sections, std::uint32_t rva, std::size_t & offset)
@@ -136,44 +105,40 @@ namespace
 		return true;
 	}
 
-	bool Load_PE_Metadata(
-		const char * filename,
-		std::vector<std::uint8_t> & file_data,
-		WWLib_PE_File_Header & file_header,
-		std::vector<WWLib_PE_Section_Header> & sections,
-		std::uint32_t & resource_rva,
-		std::uint32_t & resource_size)
+	bool Read_PE_Header(SDL_IOStream *file, WWLib_PE_File_Header &file_header, std::size_t &optional_header_offset)
 	{
-		file_data.clear();
-		sections.clear();
-		resource_rva = 0;
-		resource_size = 0;
-
-		if (!Read_File(filename, file_data)) {
+		WWLib_DOS_Header dos_header;
+		if (!Read_Struct(file, 0, dos_header) || dos_header.Signature != PE_DOS_SIGNATURE || dos_header.NtHeaderOffset < 0) {
 			return false;
 		}
 
-		const WWLib_DOS_Header * dos_header = View_Struct<WWLib_DOS_Header>(file_data, 0);
-		if (dos_header == nullptr || dos_header->Signature != PE_DOS_SIGNATURE || dos_header->NtHeaderOffset < 0) {
-			return false;
-		}
-
-		const std::size_t nt_header_offset = static_cast<std::size_t>(dos_header->NtHeaderOffset);
+		const std::size_t nt_header_offset = static_cast<std::size_t>(dos_header.NtHeaderOffset);
 		std::uint32_t nt_signature = 0;
-		if (!Read_Uint32(file_data, nt_header_offset, nt_signature) || nt_signature != PE_NT_SIGNATURE) {
+		if (!Read_Struct(file, nt_header_offset, nt_signature) || nt_signature != PE_NT_SIGNATURE) {
 			return false;
 		}
 
-		const WWLib_PE_File_Header * header = View_Struct<WWLib_PE_File_Header>(file_data, nt_header_offset + sizeof(std::uint32_t));
-		if (header == nullptr) {
+		if (!Read_Struct(file, nt_header_offset + sizeof(std::uint32_t), file_header)) {
 			return false;
 		}
 
-		file_header = *header;
+		optional_header_offset = nt_header_offset + sizeof(std::uint32_t) + sizeof(WWLib_PE_File_Header);
+		return true;
+	}
 
-		const std::size_t optional_header_offset = nt_header_offset + sizeof(std::uint32_t) + sizeof(WWLib_PE_File_Header);
+	bool Load_PE_Metadata(
+		SDL_IOStream *file,
+		std::vector<WWLib_PE_Section_Header> &sections,
+		std::uint32_t &resource_rva,
+		std::uint32_t &resource_size)
+	{
+		WWLib_PE_File_Header file_header;
+		std::size_t optional_header_offset;
+		if (!Read_PE_Header(file, file_header, optional_header_offset)) {
+			return false;
+		}
 		std::uint16_t optional_magic = 0;
-		if (!Read_Uint16(file_data, optional_header_offset, optional_magic)) {
+		if (!Read_Struct(file, optional_header_offset, optional_magic)) {
 			return false;
 		}
 
@@ -186,103 +151,102 @@ namespace
 		}
 
 		const std::size_t resource_directory_offset = data_directory_offset + (RESOURCE_DATA_DIRECTORY_INDEX * sizeof(std::uint32_t) * 2u);
-		if (!Read_Uint32(file_data, resource_directory_offset, resource_rva) ||
-			!Read_Uint32(file_data, resource_directory_offset + sizeof(std::uint32_t), resource_size)) {
+		if (!Read_Struct(file, resource_directory_offset, resource_rva) ||
+			!Read_Struct(file, resource_directory_offset + sizeof(std::uint32_t), resource_size)) {
 			return false;
 		}
 
 		const std::size_t section_table_offset = optional_header_offset + file_header.SizeOfOptionalHeader;
 		for (std::uint16_t index = 0; index < file_header.NumberOfSections; ++index) {
-			const WWLib_PE_Section_Header * section = View_Struct<WWLib_PE_Section_Header>(
-				file_data,
-				section_table_offset + (static_cast<std::size_t>(index) * sizeof(WWLib_PE_Section_Header)));
-			if (section == nullptr) {
+			WWLib_PE_Section_Header section;
+			if (!Read_Struct(file, section_table_offset + (static_cast<std::size_t>(index) * sizeof(section)), section)) {
 				return false;
 			}
 
-			sections.push_back(*section);
+			sections.push_back(section);
 		}
 
 		return true;
 	}
 
-	const WWLib_Resource_Directory_Entry * Find_Resource_Entry_By_Id(
-		const std::vector<std::uint8_t> & file_data,
+	bool Find_Resource_Entry_By_Id(
+		SDL_IOStream *file,
 		std::size_t directory_offset,
-		std::uint16_t resource_id)
+		std::uint16_t resource_id,
+		WWLib_Resource_Directory_Entry &entry)
 	{
-		const WWLib_Resource_Directory * directory = View_Struct<WWLib_Resource_Directory>(file_data, directory_offset);
-		if (directory == nullptr) {
-			return nullptr;
+		WWLib_Resource_Directory directory;
+		if (!Read_Struct(file, directory_offset, directory)) {
+			return false;
 		}
 
-		const std::size_t entry_count = static_cast<std::size_t>(directory->NumberOfNamedEntries) + directory->NumberOfIdEntries;
+		const std::size_t entry_count = static_cast<std::size_t>(directory.NumberOfNamedEntries) + directory.NumberOfIdEntries;
 		const std::size_t entry_table_offset = directory_offset + sizeof(WWLib_Resource_Directory);
 		for (std::size_t index = 0; index < entry_count; ++index) {
-			const WWLib_Resource_Directory_Entry * entry = View_Struct<WWLib_Resource_Directory_Entry>(
-				file_data,
-				entry_table_offset + (index * sizeof(WWLib_Resource_Directory_Entry)));
-			if (entry == nullptr) {
-				return nullptr;
+			if (!Read_Struct(file, entry_table_offset + (index * sizeof(entry)), entry)) {
+				return false;
 			}
 
-			if ((entry->Name & 0x80000000u) == 0u && static_cast<std::uint16_t>(entry->Name & 0xFFFFu) == resource_id) {
-				return entry;
+			if ((entry.Name & 0x80000000u) == 0u && static_cast<std::uint16_t>(entry.Name & 0xFFFFu) == resource_id) {
+				return true;
 			}
 		}
 
-		return nullptr;
+		return false;
 	}
 
-	const WWLib_Resource_Directory_Entry * Find_First_Resource_Entry(
-		const std::vector<std::uint8_t> & file_data,
-		std::size_t directory_offset)
+	bool Find_First_Resource_Entry(
+		SDL_IOStream *file,
+		std::size_t directory_offset,
+		WWLib_Resource_Directory_Entry &entry)
 	{
-		const WWLib_Resource_Directory * directory = View_Struct<WWLib_Resource_Directory>(file_data, directory_offset);
-		if (directory == nullptr) {
-			return nullptr;
+		WWLib_Resource_Directory directory;
+		if (!Read_Struct(file, directory_offset, directory)) {
+			return false;
 		}
 
-		const std::size_t entry_count = static_cast<std::size_t>(directory->NumberOfNamedEntries) + directory->NumberOfIdEntries;
+		const std::size_t entry_count = static_cast<std::size_t>(directory.NumberOfNamedEntries) + directory.NumberOfIdEntries;
 		if (entry_count == 0u) {
-			return nullptr;
+			return false;
 		}
 
-		return View_Struct<WWLib_Resource_Directory_Entry>(file_data, directory_offset + sizeof(WWLib_Resource_Directory));
+		return Read_Struct(file, directory_offset + sizeof(WWLib_Resource_Directory), entry);
 	}
 
-	bool Resource_Entry_Is_Directory(const WWLib_Resource_Directory_Entry * entry)
+	bool Resource_Entry_Is_Directory(const WWLib_Resource_Directory_Entry &entry)
 	{
-		return entry != nullptr && (entry->OffsetToData & 0x80000000u) != 0u;
+		return (entry.OffsetToData & 0x80000000u) != 0u;
 	}
 
-	std::size_t Resource_Entry_Offset(std::size_t resource_base_offset, const WWLib_Resource_Directory_Entry * entry)
+	std::size_t Resource_Entry_Offset(std::size_t resource_base_offset, const WWLib_Resource_Directory_Entry &entry)
 	{
-		return resource_base_offset + static_cast<std::size_t>(entry->OffsetToData & 0x7FFFFFFFu);
+		return resource_base_offset + static_cast<std::size_t>(entry.OffsetToData & 0x7FFFFFFFu);
 	}
 
 	bool Extract_Fixed_File_Info(
-		const std::vector<std::uint8_t> & file_data,
+		SDL_IOStream *file,
 		std::size_t version_info_offset,
 		std::uint32_t version_info_size,
 		VS_FIXEDFILEINFO * file_info)
 	{
-		if (file_info == nullptr || version_info_offset >= file_data.size()) {
+		const Sint64 file_size = renegade_osdep::Get_C_File_Size(file);
+		if (file_info == nullptr || file_size < 0 || version_info_offset >= static_cast<std::size_t>(file_size)) {
 			return false;
 		}
 
-		std::size_t safe_size = std::min<std::size_t>(version_info_size, file_data.size() - version_info_offset);
+		std::size_t safe_size = std::min<std::size_t>(version_info_size, static_cast<std::size_t>(file_size) - version_info_offset);
 		if (safe_size < 6u) {
 			return false;
 		}
 
 		std::uint16_t version_length = 0;
-		std::memcpy(&version_length, file_data.data() + version_info_offset, sizeof(version_length));
+		if (!Read_Struct(file, version_info_offset, version_length)) {
+			return false;
+		}
 		if (version_length != 0u) {
 			safe_size = std::min<std::size_t>(safe_size, version_length);
 		}
 
-		const std::uint8_t * version_info = file_data.data() + version_info_offset;
 		std::size_t cursor = 6u;
 		for (;;) {
 			if ((cursor + sizeof(std::uint16_t)) > safe_size) {
@@ -290,7 +254,9 @@ namespace
 			}
 
 			std::uint16_t character = 0;
-			std::memcpy(&character, version_info + cursor, sizeof(character));
+			if (!Read_Struct(file, version_info_offset + cursor, character)) {
+				return false;
+			}
 			cursor += sizeof(character);
 			if (character == 0u) {
 				break;
@@ -302,18 +268,20 @@ namespace
 			return false;
 		}
 
-		std::memcpy(file_info, version_info + cursor, sizeof(*file_info));
-		return file_info->dwSignature == VS_FIXEDFILEINFO_SIGNATURE;
+		return Read_Struct(file, version_info_offset + cursor, *file_info)
+			&& file_info->dwSignature == VS_FIXEDFILEINFO_SIGNATURE;
 	}
 
 	bool Read_PE_Version_Info(const char * filename, VS_FIXEDFILEINFO * file_info)
 	{
-		std::vector<std::uint8_t> file_data;
-		WWLib_PE_File_Header file_header = {};
+		if (filename == nullptr) {
+			return false;
+		}
+		PE_Stream file(renegade_osdep::Open_C_File(filename, "rb"), SDL_CloseIO);
 		std::vector<WWLib_PE_Section_Header> sections;
 		std::uint32_t resource_rva = 0;
 		std::uint32_t resource_size = 0;
-		if (!Load_PE_Metadata(filename, file_data, file_header, sections, resource_rva, resource_size) ||
+		if (!file || !Load_PE_Metadata(file.get(), sections, resource_rva, resource_size) ||
 			resource_rva == 0u ||
 			resource_size == 0u) {
 			return false;
@@ -324,50 +292,47 @@ namespace
 			return false;
 		}
 
-		const WWLib_Resource_Directory_Entry * type_entry =
-			Find_Resource_Entry_By_Id(file_data, resource_base_offset, RT_VERSION_RESOURCE_ID);
-		if (type_entry == nullptr || !Resource_Entry_Is_Directory(type_entry)) {
+		WWLib_Resource_Directory_Entry type_entry;
+		if (!Find_Resource_Entry_By_Id(file.get(), resource_base_offset, RT_VERSION_RESOURCE_ID, type_entry)
+			|| !Resource_Entry_Is_Directory(type_entry)) {
 			return false;
 		}
 
-		const WWLib_Resource_Directory_Entry * name_entry =
-			Find_First_Resource_Entry(file_data, Resource_Entry_Offset(resource_base_offset, type_entry));
-		if (name_entry == nullptr || !Resource_Entry_Is_Directory(name_entry)) {
+		WWLib_Resource_Directory_Entry name_entry;
+		if (!Find_First_Resource_Entry(file.get(), Resource_Entry_Offset(resource_base_offset, type_entry), name_entry)
+			|| !Resource_Entry_Is_Directory(name_entry)) {
 			return false;
 		}
 
-		const WWLib_Resource_Directory_Entry * language_entry =
-			Find_First_Resource_Entry(file_data, Resource_Entry_Offset(resource_base_offset, name_entry));
-		if (language_entry == nullptr || Resource_Entry_Is_Directory(language_entry)) {
+		WWLib_Resource_Directory_Entry language_entry;
+		if (!Find_First_Resource_Entry(file.get(), Resource_Entry_Offset(resource_base_offset, name_entry), language_entry)
+			|| Resource_Entry_Is_Directory(language_entry)) {
 			return false;
 		}
 
-		const WWLib_Resource_Data_Entry * data_entry =
-			View_Struct<WWLib_Resource_Data_Entry>(file_data, Resource_Entry_Offset(resource_base_offset, language_entry));
-		if (data_entry == nullptr) {
+		WWLib_Resource_Data_Entry data_entry;
+		if (!Read_Struct(file.get(), Resource_Entry_Offset(resource_base_offset, language_entry), data_entry)) {
 			return false;
 		}
 
 		std::size_t version_info_offset = 0;
-		if (!Rva_To_File_Offset(sections, data_entry->OffsetToData, version_info_offset)) {
+		if (!Rva_To_File_Offset(sections, data_entry.OffsetToData, version_info_offset)) {
 			return false;
 		}
 
-		return Extract_Fixed_File_Info(file_data, version_info_offset, data_entry->Size, file_info);
+		return Extract_Fixed_File_Info(file.get(), version_info_offset, data_entry.Size, file_info);
 	}
 
 	bool Read_PE_TimeDateStamp(const char * filename, std::uint32_t * timestamp)
 	{
-		if (timestamp == nullptr) {
+		if (filename == nullptr || timestamp == nullptr) {
 			return false;
 		}
 
-		std::vector<std::uint8_t> file_data;
+		PE_Stream file(renegade_osdep::Open_C_File(filename, "rb"), SDL_CloseIO);
 		WWLib_PE_File_Header file_header = {};
-		std::vector<WWLib_PE_Section_Header> sections;
-		std::uint32_t resource_rva = 0;
-		std::uint32_t resource_size = 0;
-		if (!Load_PE_Metadata(filename, file_data, file_header, sections, resource_rva, resource_size)) {
+		std::size_t optional_header_offset;
+		if (!file || !Read_PE_Header(file.get(), file_header, optional_header_offset)) {
 			return false;
 		}
 
