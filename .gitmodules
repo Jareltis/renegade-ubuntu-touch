@@ -12,4 +12,4 @@
 	url = https://github.com/nothings/stb
 [submodule "external/SDL_emfs"]
 	path = external/SDL_emfs
-	url = https://thegitea.lousy.ddnss.org/lousy/SDL_emfs.git
+	url = https://github.com/lousyphreak/SDL_emfs.git

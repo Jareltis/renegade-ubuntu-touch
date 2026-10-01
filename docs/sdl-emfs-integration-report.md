@@ -7,10 +7,36 @@ use SDL_emfs for runtime game files on desktop and Emscripten. The integration
 keeps `FileClass`, buffering, MIX parsing/biasing, serialization, and gameplay
 interfaces. There is no second browser filesystem in the game.
 
-The dependency is `external/SDL_emfs`, based on
-`51a663b559a5f4131a29c9b8a223cce694b69f24`. The changes listed below are local
-submodule edits, not an upstream release or changes to the standalone library
-checkout. No gameplay rules or save formats were changed.
+The dependency is `external/SDL_emfs`, pinned to the public GitHub release
+`dbc6f496e9247d7955513c20f1557335958c3b85` from
+https://github.com/lousyphreak/SDL_emfs. The initial integration was based on
+`51a663b559a5f4131a29c9b8a223cce694b69f24`; the integration and cache fixes
+described below are retained in the public squashed release. No gameplay rules
+or save formats were changed.
+
+## Public dependency update (2026-10-01)
+
+The public release preserves the API, preference namespace, chunk-cache format,
+resident-read fast path, and whole-file cache optimizations. It also fixes
+mixed-case async save/directory/rename resolution, synchronizes case-map reads
+and renames, and keeps asset-change callbacks from mutating the shared startup
+asset index. Only affected handles and browser cache metadata change after an
+asset-version response; path-info queries retain the manifest snapshot.
+
+Native Debug/ASAN/UBSAN and packaged browser RelWithDebInfo/no-sanitizer builds
+passed with `-j20`. Native dedicated smoke, tutorial rendering, save creation,
+and save listing after process restart passed. Browser tutorial rendering,
+audio activation, save creation, persistence across page reload, and loading
+that saved tutorial passed. The early browser loading capture showed the complete
+backdrop. Authentication, JS/WASM MIME types, binary manifest, archive ranges,
+and matching `If-Range` responses passed on the local nginx image.
+
+No additional engine or local SDL_emfs fixes were needed. The collaborative
+preview still rejects pointer lock and reports the existing WebGL capability
+query warnings; no failed asset requests or WASM traps were observed. Native
+interactive runs were bounded with `timeout`; one restarted run lost its Xvfb
+display when that display's timeout expired. This update does not claim a new
+frame-rate benchmark, a clean interactive shutdown, or coverage of every level.
 
 ## Shared runtime path
 
