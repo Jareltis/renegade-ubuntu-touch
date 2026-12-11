@@ -53,6 +53,31 @@
 #include <string>
 
 
+// ubuntu-touch: see WWDEBUG_BREAK in wwdebug.h.
+bool WWDebug_Debugger_Attached(void)
+{
+	static int attached = -1;
+	if (attached < 0) {
+		attached = 0;
+#if defined(__linux__)
+		FILE *status = std::fopen("/proc/self/status", "r");
+		if (status != nullptr) {
+			char line[256];
+			while (std::fgets(line, sizeof(line), status) != nullptr) {
+				if (std::strncmp(line, "TracerPid:", 10) == 0) {
+					attached = (std::atoi(line + 10) != 0) ? 1 : 0;
+					break;
+				}
+			}
+			std::fclose(status);
+		}
+#else
+		attached = 1;
+#endif
+	}
+	return attached != 0;
+}
+
 static PrintFunc			_CurMessageHandler = NULL;
 static AssertPrintFunc	_CurAssertHandler = NULL;
 static TriggerFunc		_CurTriggerHandler = NULL;
@@ -118,6 +143,14 @@ void WWDebug_Default_Assert(const char * expr, const char * file, int line, cons
 	std::fprintf(stderr, "%s\n", assert_buffer);
 	std::fflush(stderr);
 	SDL_LogMessage(SDL_LOG_CATEGORY_ASSERT, SDL_LOG_PRIORITY_CRITICAL, "%s", assert_buffer);
+
+	// ubuntu-touch: the dialog (and the break) only for a developer at a debugger; a player's game
+	// logs the assert and goes on. RENEGADE_ASSERT_DIALOG=1 brings the dialog back without one.
+	const char *dialog_env = std::getenv("RENEGADE_ASSERT_DIALOG");
+	const bool want_dialog = WWDebug_Debugger_Attached() || (dialog_env != nullptr && std::atoi(dialog_env) != 0);
+	if (!want_dialog) {
+		return;
+	}
 
 	if (SDL_IsMainThread()) {
 		const SDL_MessageBoxButtonData buttons[] = {

@@ -240,6 +240,9 @@ public:
 	bool Ensure_Bgfx_Buffer() const;
 	bgfx::VertexBufferHandle Get_Bgfx_Vertex_Buffer() const;
 	const bgfx::VertexLayout &Get_Bgfx_Vertex_Layout() const;
+	// ubuntu-touch: names the buffer's current contents: unique for every buffer ever made (an address
+	// can be reused by a later buffer) and renewed by every write to it
+	uint32_t Get_Serial() const { return Serial; }
 #endif
 
 protected:
@@ -251,6 +254,7 @@ protected:
 	std::vector<unsigned char> VertexData;
 	mutable bgfx::VertexLayout BgfxLayout;
 	mutable bool BgfxLayoutInitialized;
+	uint32_t Serial;
 #endif
 
 	void Create_Vertex_Buffer(UsageType usage);

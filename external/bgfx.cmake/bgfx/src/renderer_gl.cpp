@@ -10,6 +10,7 @@
 #	include <bx/timer.h>
 #	include <bx/uint32_t.h>
 #	include "emscripten.h"
+#	include <stdio.h>
 
 namespace bgfx { namespace gl
 {
@@ -3262,6 +3263,7 @@ namespace bgfx { namespace gl
 			}
 
 			destroyMsaaFbo();
+			ggcDestroyProxies();
 			m_glctx.destroy();
 
 			m_flip = false;
@@ -3305,11 +3307,29 @@ namespace bgfx { namespace gl
 
 				if (m_needPresent)
 				{
+#if BGFX_USE_EGL
+					if (m_glctx.ggcPresenting() && 0 != m_ggcProxyFbo[0])
+					{
+						// ubuntu-touch: hand the frame to the present thread, draw the next one into
+						// the other frame buffer once the present thread is done with it
+						GLsync fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+						GL_CHECK(glFlush() );
+						m_glctx.ggcPresent(m_ggcProxyColor[m_ggcProxySlot], fence, m_ggcProxySlot);
+						m_ggcProxySlot ^= 1;
+						m_glctx.ggcWaitSlotFree(m_ggcProxySlot);
+						m_backBufferFbo = m_ggcProxyFbo[m_ggcProxySlot];
+						m_msaaBackBufferFbo = m_backBufferFbo;
+						m_needPresent = false;
+					}
+					else
+#endif // BGFX_USE_EGL
+					{
 					// Ensure the back buffer is bound as the source of the flip
 					GL_CHECK(glBindFramebuffer(GL_FRAMEBUFFER, m_backBufferFbo) );
 
 					m_glctx.swap();
 					m_needPresent = false;
+					}
 				}
 			}
 		}
@@ -3581,6 +3601,9 @@ namespace bgfx { namespace gl
 			SwapChainGL* swapChain = NULL;
 			uint32_t width  = m_resolution.width;
 			uint32_t height = m_resolution.height;
+			// ubuntu-touch: an off-screen frame buffer (no swap chain of its own) is read from its own
+			// FBO; before, whatever was bound (the back buffer) was read at the frame buffer's size.
+			GLuint offscreenFbo = 0;
 
 			if (isValid(_handle) )
 			{
@@ -3588,12 +3611,26 @@ namespace bgfx { namespace gl
 				swapChain = frameBuffer.m_swapChain;
 				width  = frameBuffer.m_width;
 				height = frameBuffer.m_height;
+				if (NULL == swapChain)
+				{
+					offscreenFbo = frameBuffer.m_fbo[0];
+				}
 			}
 
 			m_glctx.makeCurrent(swapChain);
 
 			uint32_t length = width*height*4;
 			uint8_t* data = (uint8_t*)bx::alloc(g_allocator, length);
+
+			if (0 != offscreenFbo)
+			{
+				GL_CHECK(glBindFramebuffer(GL_FRAMEBUFFER, offscreenFbo) );
+				// bgfx leaves the read buffer of its FBOs at GL_NONE.
+				if (BX_ENABLED(BGFX_CONFIG_RENDERER_OPENGL) || m_gles3)
+				{
+					GL_CHECK(glReadBuffer(GL_COLOR_ATTACHMENT0) );
+				}
+			}
 
 			GL_CHECK(glReadPixels(0
 				, 0
@@ -3603,6 +3640,15 @@ namespace bgfx { namespace gl
 				, GL_UNSIGNED_BYTE
 				, data
 				) );
+
+			if (0 != offscreenFbo)
+			{
+				if (BX_ENABLED(BGFX_CONFIG_RENDERER_OPENGL) || m_gles3)
+				{
+					GL_CHECK(glReadBuffer(GL_NONE) );
+				}
+				GL_CHECK(glBindFramebuffer(GL_FRAMEBUFFER, m_backBufferFbo) );
+			}
 
 			TextureFormat::Enum format = TextureFormat::BGRA8;
 
@@ -4175,6 +4221,103 @@ namespace bgfx { namespace gl
 
 				GL_CHECK(glBindFramebuffer(GL_FRAMEBUFFER, m_backBufferFbo) );
 			}
+		}
+
+		// ubuntu-touch: GGC_PRESENT_THREAD (glcontext_egl.cpp): two frame buffers of the window's size
+		// stand in for the window; the frame drawn into one is presented by the present thread
+		void ggcDestroyProxies()
+		{
+			for (uint32_t ii = 0; ii < 2; ++ii)
+			{
+				if (0 != m_ggcProxyFbo[ii])
+				{
+					GL_CHECK(glDeleteFramebuffers(1, &m_ggcProxyFbo[ii]) );
+					m_ggcProxyFbo[ii] = 0;
+				}
+				if (0 != m_ggcProxyColor[ii])
+				{
+					GL_CHECK(glDeleteTextures(1, &m_ggcProxyColor[ii]) );
+					m_ggcProxyColor[ii] = 0;
+				}
+				if (0 != m_ggcProxyDepth[ii])
+				{
+					GL_CHECK(glDeleteRenderbuffers(1, &m_ggcProxyDepth[ii]) );
+					m_ggcProxyDepth[ii] = 0;
+				}
+			}
+			m_ggcProxyWidth = 0;
+			m_ggcProxyHeight = 0;
+		}
+
+		// ubuntu-touch: the game switched the present thread on or off (bgfx::ggcSetPresentThread);
+		// between frames, before anything of the new one is drawn. Off, the window's own frame buffer is
+		// the back buffer again (the two stand-ins are freed); on, ggcEnsureProxies makes them again.
+		void ggcApplyPresentMode()
+		{
+#if BGFX_USE_EGL
+			const bool wanted = ggcPresentThreadWanted();
+			if (wanted == m_glctx.ggcPresenting()
+			|| (wanted && m_glctx.ggcPresenterFailed() ) )
+			{
+				return;
+			}
+			m_glctx.ggcSwitchPresenter(wanted);
+			if (!m_glctx.ggcPresenting() )
+			{
+				ggcDestroyProxies();
+				m_backBufferFbo = 0;
+				m_msaaBackBufferFbo = 0;
+				m_ggcProxySlot = 0;
+			}
+#endif // BGFX_USE_EGL
+		}
+
+		void ggcEnsureProxies()
+		{
+#if BGFX_USE_EGL
+			if (!m_glctx.ggcPresenting() )
+			{
+				return;
+			}
+			const uint32_t width = bx::max<uint32_t>(m_resolution.width, 1);
+			const uint32_t height = bx::max<uint32_t>(m_resolution.height, 1);
+			if (0 != m_ggcProxyFbo[0] && width == m_ggcProxyWidth && height == m_ggcProxyHeight)
+			{
+				return;
+			}
+			m_glctx.ggcWaitIdle();
+			ggcDestroyProxies();
+			for (uint32_t ii = 0; ii < 2; ++ii)
+			{
+				GL_CHECK(glGenTextures(1, &m_ggcProxyColor[ii]) );
+				GL_CHECK(glBindTexture(GL_TEXTURE_2D, m_ggcProxyColor[ii]) );
+				GL_CHECK(glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, width, height) );
+				GL_CHECK(glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST) );
+				GL_CHECK(glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST) );
+				GL_CHECK(glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE) );
+				GL_CHECK(glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE) );
+				GL_CHECK(glGenRenderbuffers(1, &m_ggcProxyDepth[ii]) );
+				GL_CHECK(glBindRenderbuffer(GL_RENDERBUFFER, m_ggcProxyDepth[ii]) );
+				GL_CHECK(glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, width, height) );
+				GL_CHECK(glGenFramebuffers(1, &m_ggcProxyFbo[ii]) );
+				GL_CHECK(glBindFramebuffer(GL_FRAMEBUFFER, m_ggcProxyFbo[ii]) );
+				GL_CHECK(glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_ggcProxyColor[ii], 0) );
+				GL_CHECK(glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, m_ggcProxyDepth[ii]) );
+				const GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+				if (GL_FRAMEBUFFER_COMPLETE != status)
+				{
+					fprintf(stderr, "[ggc] present thread: window frame buffer %u incomplete (0x%x)\n", ii, status);
+				}
+			}
+			GL_CHECK(glBindTexture(GL_TEXTURE_2D, 0) );
+			GL_CHECK(glBindRenderbuffer(GL_RENDERBUFFER, 0) );
+			m_ggcProxyWidth = width;
+			m_ggcProxyHeight = height;
+			m_ggcProxySlot = 0;
+			m_backBufferFbo = m_ggcProxyFbo[0];
+			m_msaaBackBufferFbo = m_backBufferFbo;
+			fprintf(stderr, "[ggc] present thread: window frame buffers %ux%u\n", width, height);
+#endif // BGFX_USE_EGL
 		}
 
 		void setRenderContextSize(const Resolution& _resolution)
@@ -4832,6 +4975,13 @@ namespace bgfx { namespace gl
 		GLenum m_readPixelsFmt;
 		GLuint m_backBufferFbo;
 		GLuint m_msaaBackBufferFbo;
+		// ubuntu-touch: GGC_PRESENT_THREAD (ggcEnsureProxies)
+		GLuint m_ggcProxyFbo[2] = { 0, 0 };
+		GLuint m_ggcProxyColor[2] = { 0, 0 };
+		GLuint m_ggcProxyDepth[2] = { 0, 0 };
+		uint32_t m_ggcProxyWidth = 0;
+		uint32_t m_ggcProxyHeight = 0;
+		uint32_t m_ggcProxySlot = 0;
 		union
 		{
 			GLuint m_msaaBackBufferRbos[2];
@@ -7504,6 +7654,7 @@ namespace bgfx { namespace gl
 			renderDocTriggerCapture();
 		}
 
+		ggcApplyPresentMode();
 		m_glctx.makeCurrent(NULL);
 
 		BGFX_GL_PROFILER_BEGIN_LITERAL("rendererSubmit", kColorView);
@@ -7517,6 +7668,8 @@ namespace bgfx { namespace gl
 		GL_CHECK(glFrontFace(GL_CW) );
 
 		updateResolution(_render->m_resolution);
+		ggcEnsureProxies();
+		GL_CHECK(glBindFramebuffer(GL_FRAMEBUFFER, m_backBufferFbo) );
 
 		int64_t timeBegin = bx::getHPCounter();
 		int64_t captureElapsed = 0;
@@ -7599,6 +7752,10 @@ namespace bgfx { namespace gl
 		uint32_t statsNumIndices = 0;
 		uint32_t statsKeyType[2] = {};
 
+		// ubuntu-touch: GGC_BGFX_PROFILE=3, time per view (g_ggcViewGpu)
+		const bool ggcPerView = 3 <= ggcProfileLevel();
+		int64_t ggcViewStart = bx::getHPCounter();
+
 		Profiler<TimerQueryGL> profiler(
 			  _render
 			, m_gpuTimer
@@ -7623,6 +7780,7 @@ namespace bgfx { namespace gl
 				const uint64_t encodedKey = _render->m_sortKeys[item];
 				const bool isCompute = key.decode(encodedKey, _render->m_viewRemap);
 				statsKeyType[isCompute]++;
+				g_ggcDraws += isCompute ? 0 : 1;
 
 				const bool viewChanged = 0
 					|| key.m_view != view
@@ -7636,7 +7794,20 @@ namespace bgfx { namespace gl
 
 				if (viewChanged)
 				{
+					if (ggcPerView && item > 1)
+					{
+						// the CPU's time for the view before, then its GPU work (it starts at this flush)
+						const int64_t ggcSubmitted = bx::getHPCounter();
+						g_ggcViewCpu[view] += uint64_t(ggcSubmitted - ggcViewStart);
+						GL_CHECK(glFinish() );
+						ggcViewStart = bx::getHPCounter();
+						g_ggcViewGpu[view] += uint64_t(ggcViewStart - ggcSubmitted);
+					}
 					view = key.m_view;
+					if (ggcPerView)
+					{
+						g_ggcViewName[view] = &s_viewName[view][BGFX_CONFIG_MAX_VIEW_NAME_RESERVED];
+					}
 					currentProgram = BGFX_INVALID_HANDLE;
 
 					if (item > 1)
@@ -7646,8 +7817,10 @@ namespace bgfx { namespace gl
 
 					BGFX_GL_PROFILER_END();
 
+					++g_ggcViewChanges;
 					if (_render->m_view[view].m_fbh.idx != fbh.idx)
 					{
+						++g_ggcFrameBufferChanges;
 						fbh = _render->m_view[view].m_fbh;
 						resolutionHeight = _render->m_resolution.height;
 						resolutionHeight = setFrameBuffer(fbh, resolutionHeight, discardFlags);
@@ -7675,6 +7848,7 @@ namespace bgfx { namespace gl
 
 					if (BGFX_CLEAR_NONE != (clear.m_flags & BGFX_CLEAR_MASK) )
 					{
+						++g_ggcClears;
 						clearQuad(_clearQuad, viewState.m_rect, clear, resolutionHeight, _render->m_colorPalette);
 					}
 
@@ -8563,6 +8737,11 @@ namespace bgfx { namespace gl
 
 						statsNumPrimsSubmitted[primIndex] += numPrimsSubmitted;
 						statsNumPrimsRendered[primIndex]  += numPrimsRendered;
+						if (ggcPerView)
+						{
+							++g_ggcViewDrawCount[view];
+							g_ggcViewPrims[view] += numPrimsSubmitted;
+						}
 						statsNumInstances[primIndex]      += numInstances;
 						statsNumIndices += numIndices;
 					}
@@ -8580,6 +8759,14 @@ namespace bgfx { namespace gl
 				setViewType(view, "C");
 				BGFX_GL_PROFILER_END();
 				BGFX_GL_PROFILER_BEGIN(view, kColorCompute);
+			}
+
+			if (ggcPerView && 0 < _render->m_numRenderItems)
+			{
+				const int64_t ggcSubmitted = bx::getHPCounter();
+				g_ggcViewCpu[view] += uint64_t(ggcSubmitted - ggcViewStart);
+				GL_CHECK(glFinish() );
+				g_ggcViewGpu[view] += uint64_t(bx::getHPCounter() - ggcSubmitted);
 			}
 
 			submitBlit(bs, BGFX_CONFIG_MAX_VIEWS);
@@ -8608,6 +8795,45 @@ namespace bgfx { namespace gl
 		}
 
 		BGFX_GL_PROFILER_END();
+
+		{
+			// ubuntu-touch: wait for the GPU (see ggcGpuSyncMode); the wait is the profile's "gpu tail"
+			int syncMode = ggcGpuSyncMode();
+#if BGFX_USE_EGL
+			if (1 == syncMode && m_glctx.ggcPresenting() )
+			{
+				// with the present thread a glFinish here would make the CPU and the GPU take turns
+				// again: wait for the frame before instead (the GPU still works on this one meanwhile)
+				syncMode = 2;
+			}
+#endif // BGFX_USE_EGL
+			const int64_t waitStart = bx::getHPCounter();
+			static GLsync previousFrame = NULL;
+			if (2 != syncMode && NULL != previousFrame)
+			{
+				glDeleteSync(previousFrame);   // the mode was changed in the game's settings
+				previousFrame = NULL;
+			}
+			if (1 == syncMode || (0 == syncMode && 2 <= ggcProfileLevel() ) )
+			{
+				GL_CHECK(glFinish() );
+			}
+			else if (2 == syncMode && NULL != glFenceSync && NULL != glClientWaitSync && NULL != glDeleteSync)
+			{
+				if (NULL != previousFrame)
+				{
+					glClientWaitSync(previousFrame, GL_SYNC_FLUSH_COMMANDS_BIT, UINT64_C(200000000) );
+					glDeleteSync(previousFrame);
+				}
+				previousFrame = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+				GL_CHECK(glFlush() );
+			}
+			else if (3 == syncMode)
+			{
+				GL_CHECK(glFlush() );
+			}
+			g_ggcGpuTail += uint64_t(bx::getHPCounter() - waitStart);
+		}
 
 		m_glctx.makeCurrent(NULL);
 		int64_t timeEnd = bx::getHPCounter();

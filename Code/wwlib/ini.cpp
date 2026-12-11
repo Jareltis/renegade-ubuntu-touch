@@ -110,6 +110,7 @@
 #include	"pipe.h"
 #include	"wwstring.h"
 #include "widestring.h"
+#include <vector>
 #include "nstrdup.h"
 
 #if defined(__WATCOMC__)
@@ -1050,6 +1051,44 @@ const WideStringClass& INIClass::Get_Wide_String(WideStringClass& new_string, ch
  * HISTORY:                                                                                    *
  *   11/6/2001 4:29PM ST : Created                                                             *
  *=============================================================================================*/
+namespace
+{
+
+// ubuntu-touch: wchar_t text as the UTF-16 units the .INI keeps (characters outside the BMP become '?')
+std::vector<uint16_t> To_Utf16_Units(const wchar_t * string)
+{
+	std::vector<uint16_t> units;
+	if (string != NULL) {
+		for (; *string != 0; ++string) {
+			const uint32_t code = static_cast<uint32_t>(*string);
+			units.push_back(code <= 0xFFFF ? static_cast<uint16_t>(code) : static_cast<uint16_t>('?'));
+		}
+	}
+	units.push_back(0);
+	return units;
+}
+
+}
+
+
+const WideStringClass& INIClass::Get_Wide_String(WideStringClass& new_string, char const * section, char const * entry, wchar_t const * defvalue) const
+{
+	// The copy also keeps a default that points into new_string itself valid.
+	const std::vector<uint16_t> units = To_Utf16_Units(defvalue);
+	return Get_Wide_String(new_string, section, entry, units.data());
+}
+
+
+bool INIClass::Put_Wide_String(char const * section, char const * entry, const wchar_t * string)
+{
+	if (string == NULL) {
+		return(false);
+	}
+	const std::vector<uint16_t> units = To_Utf16_Units(string);
+	return Put_Wide_String(section, entry, units.data());
+}
+
+
 bool INIClass::Put_Wide_String(char const * section, char const * entry, const uint16_t * string)
 {
 	if (section == NULL || entry == NULL || string == NULL) {

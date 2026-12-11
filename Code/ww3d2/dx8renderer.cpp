@@ -2061,7 +2061,20 @@ void DX8TextureCategoryClass::Render(VertexBufferClass *vertex_buffer, IndexBuff
 				!shadows_suppressed;
 			const bool shadow_only = prt->Is_Shadow_Only() || Mesh_Is_Shadow_Only(*mesh);
 			const uint8_t shadow_cascade_mask = cast_shadows ? Get_Mesh_Shadow_Cascade_Mask(*mesh) : 0;
-			if (!shadow_only && (!!mesh->Peek_Model()->Get_Flag(MeshGeometryClass::SORT)) && WW3D::Is_Sorting_Enabled()) {
+			// ubuntu-touch: the opaque first pass (no blending, depth written) of a mesh marked SORT needs
+			// no polygon sort: drawn now with the other opaque geometry it comes out the same. Sorted, it
+			// was cut into hundreds of draws wherever its polygons interleave in depth with another
+			// sorted mesh's (one distant Nod tank: 280 of a frame's 460 draws). Only the first pass: a
+			// later pass is drawn over the ones before it, which may be sorted themselves.
+			const ShaderClass pass_shader = Get_Shader();
+			const bool opaque_first_pass =
+				pass == 0 &&
+				pass_shader.Get_Src_Blend_Func() == ShaderClass::SRCBLEND_ONE &&
+				pass_shader.Get_Dst_Blend_Func() == ShaderClass::DSTBLEND_ZERO &&
+				pass_shader.Get_Depth_Mask() == ShaderClass::DEPTH_WRITE_ENABLE &&
+				(pass_shader.Get_Depth_Compare() == ShaderClass::PASS_LEQUAL ||
+				 pass_shader.Get_Depth_Compare() == ShaderClass::PASS_LESS);
+			if (!shadow_only && !opaque_first_pass && (!!mesh->Peek_Model()->Get_Flag(MeshGeometryClass::SORT)) && WW3D::Is_Sorting_Enabled()) {
 				WW3D::FixedFunctionSubmitDesc submission;
 				submission.VertexBuffer = active_vertex_buffer;
 				submission.VertexBufferOffset = static_cast<unsigned short>(active_vertex_buffer_offset);

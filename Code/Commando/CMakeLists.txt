@@ -78,6 +78,9 @@ set(COMMANDO_SHARED_SOURCES
 
 set(COMMANDO_EXECUTABLE_SOURCES
     commando_sdl_main.cpp
+    # ubuntu-touch: phone window loop helpers (display on, fullscreen, fast cores)
+    ggcphone.cpp
+    ggccpuaffinity.cpp
 )
 
 set(COMMANDO_CLIENT_MENU_SOURCES
@@ -116,6 +119,19 @@ set(COMMANDO_CLIENT_MENU_SOURCES
     dlgsavegame.cpp
     dlgtechoptions.cpp
     renegadeplayerterminal.cpp
+    # ubuntu-touch: the LAN lobby and what a networked client needs (the fork stubbed them out)
+    dlgmplangamelist.cpp
+    dlgmplanhostoptions.cpp
+    DlgMPConnect.cpp
+    DlgMPConnectionRefused.cpp
+    dlgmpchangelannickname.cpp
+    gamechanlist.cpp
+    gamechannel.cpp
+    clientpingmanager.cpp
+    clienthintmanager.cpp
+    textdisplay.cpp
+    radiocommanddisplay.cpp
+    DlgPasswordPrompt.cpp
 )
 
 set(COMMANDO_SOURCES ${COMMANDO_SHARED_SOURCES})
@@ -143,6 +159,7 @@ list(APPEND COMMANDO_SOURCES
     lanchat.cpp
     mainmenutransition.cpp
     menu_dialog_subset.cpp
+    dlgtouchoptions.cpp
     movie.cpp
     mpsettingsmgr.cpp
     multihud.cpp
@@ -213,6 +230,7 @@ list(APPEND COMMANDO_DEDICATED_SOURCES
 list(REMOVE_ITEM COMMANDO_DEDICATED_SOURCES
     dlgmainmenu.cpp
     menu_dialog_subset.cpp
+    dlgtouchoptions.cpp
     langmode.cpp
     gamemenu.cpp
     movie.cpp

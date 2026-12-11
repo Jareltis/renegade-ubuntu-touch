@@ -4,7 +4,13 @@
 #include "shadow_uniforms.sh"
 
 // Shadow map sampler (slot 2)
+// ubuntu-touch: highp. A sampler is lowp by default in GLSL ES: the depth read from the map came in
+// 16 bits on a phone (Mali), though stored in highp below, which is too coarse for the depth comparison.
+#if BGFX_SHADER_LANGUAGE_ESSL
+uniform highp sampler2D s_shadowMap;
+#else
 SAMPLER2D(s_shadowMap, 2);
+#endif
 
 // u_shadowCascadeSplits.xyz = cascade far distances in view space
 // u_shadowCascadeSplits.w   = max shadow distance

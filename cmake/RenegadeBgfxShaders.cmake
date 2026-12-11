@@ -55,6 +55,10 @@ function(_renegade_bgfx_get_platform_and_profiles shader_type out_platform out_p
                 list(APPEND _profiles wgsl)
             endif()
         endif()
+    elseif(UNIX AND NOT APPLE AND RENEGADE_BGFX_GLES)
+        # ubuntu-touch: ESSL 3.00 matches the OpenGL ES 3.0 context bgfx asks EGL for.
+        set(_platform android)
+        set(_profiles 300_es)
     elseif(UNIX AND NOT APPLE)
         set(_platform linux)
         set(_profiles spirv)

@@ -180,7 +180,8 @@ cClientHintManager::Think
 	//
 	// Sort the object list. Lowest priority first.
 	//
-	qsort(object_list, num_objects, sizeof(uint32_t), (int (__cdecl *)(const void *,const void *)) &Priority_Compare);
+	// ubuntu-touch: the elements are pointers (the original's sizeof(uint32_t) only fits 32-bit builds)
+	qsort(object_list, num_objects, sizeof(object_list[0]), (int (__cdecl *)(const void *,const void *)) &Priority_Compare);
 
 
 	//

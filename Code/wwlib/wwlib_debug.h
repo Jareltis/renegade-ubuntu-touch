@@ -68,20 +68,50 @@ inline void WWLib_Debug_Printf_Error(const char * format, ...)
 	va_end(args);
 }
 
+/*
+** ubuntu-touch: is a debugger attached (TracerPid in /proc/self/status)? Asserts only stop the game
+** for a debugger; on a player's phone they are logged and the game goes on.
+*/
+inline bool WWLib_Debugger_Attached()
+{
+#if defined(__linux__)
+	static int attached = -1;
+	if (attached < 0) {
+		attached = 0;
+		FILE * status = std::fopen("/proc/self/status", "r");
+		if (status != nullptr) {
+			char line[256];
+			while (std::fgets(line, sizeof(line), status) != nullptr) {
+				if (std::strncmp(line, "TracerPid:", 10) == 0) {
+					attached = (std::atoi(line + 10) != 0) ? 1 : 0;
+					break;
+				}
+			}
+			std::fclose(status);
+		}
+	}
+	return attached != 0;
+#else
+	return true;
+#endif
+}
+
 inline void WWLib_Debug_Assert_Fail(const char * expr, const char * file, int line)
 {
 	std::fprintf(stderr, "Assertion failed: %s (%s:%d)\n", expr, file, line);
 	std::fflush(stderr);
-	SDL_TriggerBreakpoint();
-	std::abort();
+	if (WWLib_Debugger_Attached()) {
+		SDL_TriggerBreakpoint();
+	}
 }
 
 inline void WWLib_Debug_Assert_Fail_Print(const char * expr, const char * file, int line, const char * message)
 {
 	std::fprintf(stderr, "Assertion failed: %s (%s:%d): %s\n", expr, file, line, (message != nullptr) ? message : "");
 	std::fflush(stderr);
-	SDL_TriggerBreakpoint();
-	std::abort();
+	if (WWLib_Debugger_Attached()) {
+		SDL_TriggerBreakpoint();
+	}
 }
 
 inline void Convert_System_Error_To_String(int error_id, char * buffer, int buf_len)
@@ -122,7 +152,7 @@ inline int Get_Last_System_Error()
 #define DIE								((void)0)
 #endif
 
-#define WWDEBUG_BREAK SDL_TriggerBreakpoint()
+#define WWDEBUG_BREAK do { if (WWLib_Debugger_Attached()) { SDL_TriggerBreakpoint(); } } while (0)
 #define WWDEBUG_TRIGGER_GENERIC0 0
 #define WWDEBUG_TRIGGER_GENERIC1 1
 #define WWDEBUG_TRIGGER(x) (0)

@@ -35,6 +35,7 @@
  * - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
 #include "systemsettings.h"
+#include <cstdlib>
 #include "registry.h"
 //#include "menuentry.h"
 #include "_globals.h"
@@ -74,7 +75,11 @@ namespace
 			return;
 		}
 
-		const bool shadows_enabled = registry.Get_Bool(VALUE_NAME_SHADOWS_ENABLED,true);
+		// ubuntu-touch: GGC_SHADOWS_DEFAULT=0 starts a new profile with the renderer's shadow maps off
+		// (they cost a phone a third of its frame rate); the setting itself stays the player's choice.
+		const char * shadows_default_env = std::getenv("GGC_SHADOWS_DEFAULT");
+		const bool shadows_default = (shadows_default_env == NULL) || (std::atoi(shadows_default_env) != 0);
+		const bool shadows_enabled = registry.Get_Bool(VALUE_NAME_SHADOWS_ENABLED,shadows_default);
 
 		registry.Set_Bool(VALUE_NAME_SHADOWS_ENABLED,shadows_enabled);
 

@@ -33,6 +33,7 @@ struct wl_egl_window;
 namespace bgfx { namespace gl
 {
 	struct SwapChainGL;
+	struct GgcPresenter;
 
 	struct GlContext
 	{
@@ -47,6 +48,10 @@ namespace bgfx { namespace gl
 			, m_eglWindow(NULL)
 #endif
 			, m_msaaContext(false)
+			, m_ggcPresenter(NULL)
+			, m_ggcPresenting(false)
+			, m_ggcPresenterFailed(false)
+			, m_ggcSwapInterval(-1)
 		{
 		}
 
@@ -81,6 +86,31 @@ namespace bgfx { namespace gl
 
 		// true when MSAA is handled by the context instead of using MSAA FBO
 		bool m_msaaContext;
+
+		// ubuntu-touch: GGC_PRESENT_THREAD=1, the window is presented by a thread of its own
+		// (glcontext_egl.cpp, GgcPresenter; renderer_gl.cpp, ggcEnsureProxies). It can be switched
+		// off and on again between frames (ggcSwitchPresenter): the window surface then goes back to
+		// this thread, and the present thread waits without it.
+		bool ggcPresenting() const
+		{
+			return m_ggcPresenting;
+		}
+
+		bool ggcPresenterFailed() const
+		{
+			return m_ggcPresenterFailed;
+		}
+
+		void ggcStartPresenter();
+		void ggcSwitchPresenter(bool _on);
+		void ggcPresent(uint32_t _texture, void* _fence, uint32_t _slot);
+		void ggcWaitSlotFree(uint32_t _slot);
+		void ggcWaitIdle();
+
+		GgcPresenter* m_ggcPresenter;
+		bool m_ggcPresenting;       // the present thread holds the window surface
+		bool m_ggcPresenterFailed;  // it could not be started here: do not try again
+		int m_ggcSwapInterval;      // the swap interval last asked for (-1: none yet)
 	};
 } /* namespace gl */ } // namespace bgfx
 

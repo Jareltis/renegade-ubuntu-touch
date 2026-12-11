@@ -1,0 +1,15 @@
+{
+    "name": "renegade.ggc-port",
+    "title": "Renegade (port)",
+    "version": "0.1.0",
+    "description": "Unofficial Ubuntu Touch port of the 2002 first-person shooter Command & Conquer: Renegade, built from the GPL source code released by Electronic Arts and the lousyphreak/CnC_Renegade project. Contains no game data: copy the data of your own copy of the game to the phone. Not affiliated with or endorsed by Electronic Arts.",
+    "framework": "ubuntu-touch-24.04-1.x",
+    "architecture": "arm64",
+    "maintainer": "Renegade Ubuntu Touch port <noreply@invalid>",
+    "hooks": {
+        "renegade": {
+            "desktop": "renegade.desktop",
+            "apparmor": "renegade.apparmor"
+        }
+    }
+}

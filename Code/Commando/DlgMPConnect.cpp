@@ -278,6 +278,7 @@ void DlgMPConnect::On_Periodic(void)
 				{
       		PLC->Refusal_Actions();
    			}
+#if RENEGADE_WITH_LEGACY_WOL
 			else
 				{
 		 		GameModeClass* gameMode = GameModeManager::Find("WOL");
@@ -289,6 +290,7 @@ void DlgMPConnect::On_Periodic(void)
 			 		wolGame->Refusal_Actions();
 		 			}
 				}
+#endif
 
 			Release_Ref();
 			}

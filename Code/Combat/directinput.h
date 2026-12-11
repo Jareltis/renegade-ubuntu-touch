@@ -127,6 +127,17 @@ public:
 	static	int32_t	Get_Joystick_Axis_State( JoystickAxis axis );
 
 	//
+	// ubuntu-touch: input from the on-screen touch controls (touchcontrols.cpp), fed in like the
+	// keyboard and mouse. Coordinates are the game's screen pixels.
+	//
+	static void		Touch_Key (int dik, bool down);
+	static void		Touch_Mouse_Button (int index, bool down);
+	static void		Touch_Cursor (float x, float y);
+	static void		Touch_Mouse_Motion (float dx, float dy);
+	static void		Touch_Wheel (int amount);
+	static void		Touch_Focus (void);
+
+	//
 	//	Cursor support
 	//
 	static void		Reset_Cursor_Pos (const Vector2 &pos);

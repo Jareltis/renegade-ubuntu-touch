@@ -38,6 +38,8 @@
 #pragma warning(disable : 4530)
 
 #include "stylemgr.h"
+#include <vector>
+#include <cstdlib>
 #include "render2d.h"
 #include "assetmgr.h"
 #include "texture.h"
@@ -73,6 +75,45 @@ float Get_Font_Y_Scale(StyleMgrClass::FONT_STYLE style)
 	const RectClass layout_rect = StyleMgrClass::Get_Layout_Rect();
 	const float reference_height = Is_Ingame_Font(style) ? kIngameReferenceHeight : kUIFontReferenceHeight;
 	return layout_rect.Height() / reference_height;
+}
+
+// ubuntu-touch: fonts follow the screen height, so on a phone (a 7 cm tall screen) the small ones
+// end up about a millimetre tall. GGC_FONT_SCALE=<f> makes the small fonts (lists, controls, HUD and
+// mission text) f times bigger; titles and menu items (16 pt and up) are readable as they are. The
+// player can change it in the game (Options -> Touch & Display): StyleMgrClass::Set_Phone_Font_Scale.
+float Clamp_Phone_Font_Scale(float scale)
+{
+	return (scale >= 1.0F && scale <= 3.0F) ? scale : 1.0F;
+}
+
+float Default_Phone_Font_Scale()
+{
+	static float scale = -1.0F;
+	if (scale < 0.0F) {
+		const char *value = std::getenv("GGC_FONT_SCALE");
+		scale = Clamp_Phone_Font_Scale((value != nullptr) ? static_cast<float>(std::atof(value)) : 1.0F);
+	}
+	return scale;
+}
+
+float PhoneFontScale = -1.0F;	// not set: the default
+
+// Fonts replaced by a reload (new resolution or text size), with their style. Controls keep the
+// renderers (and fonts) they were made with; StyleMgrClass::Use_Current_Font swaps a retired font for
+// the current one when such a control draws its text again. A reference keeps each pointer unique
+// while it is listed.
+struct RetiredFont
+{
+	FontCharsClass *	Font;
+	int				Style;
+};
+std::vector<RetiredFont> RetiredFonts;
+int FontConfigurationSerial = 0;
+
+float Get_Phone_Font_Boost(int configured_point_size)
+{
+	const float boost = (PhoneFontScale < 0.0F) ? Default_Phone_Font_Scale() : PhoneFontScale;
+	return (configured_point_size < 16) ? boost : 1.0F;
 }
 
 }
@@ -275,12 +316,18 @@ StyleMgrClass::Load_Fonts_From_Configuration (void)
 	ScaleY = Get_Y_Scale ();
 
 	for (int index = 0; index < FONT_MAX; index ++) {
+		if (Fonts[index] != NULL) {
+			Fonts[index]->Add_Ref ();
+			RetiredFont retired = { Fonts[index], index };
+			RetiredFonts.push_back (retired);
+		}
 		REF_PTR_RELEASE (Fonts[index]);
 
 		const FONT_STYLE style = static_cast<FONT_STYLE>(index);
 		const float font_scale_y = Get_Font_Y_Scale(style);
 		bool is_bold = ConfiguredFontBoldFlags[index];
-		const float point_size_float = ((float)ConfiguredFontPointSizes[index]) * font_scale_y;
+		const float point_size_float = ((float)ConfiguredFontPointSizes[index]) * font_scale_y
+			* Get_Phone_Font_Boost(ConfiguredFontPointSizes[index]);
 		const int point_size = max(static_cast<int>(point_size_float + 0.5F), 8);
 		if (point_size < 10 && font_scale_y < 1.0F) {
 			is_bold = false;
@@ -288,6 +335,14 @@ StyleMgrClass::Load_Fonts_From_Configuration (void)
 
 		Fonts[index] = WW3DAssetManager::Get_Instance()->Get_FontChars (ConfiguredFontNames[index],
 								point_size, is_bold);
+	}
+
+	//
+	//	ubuntu-touch: keep the list of retired fonts short (a few reloads)
+	//
+	while (RetiredFonts.size () > 8 * FONT_MAX) {
+		REF_PTR_RELEASE (RetiredFonts.front ().Font);
+		RetiredFonts.erase (RetiredFonts.begin ());
 	}
 
 	return ;
@@ -443,6 +498,41 @@ StyleMgrClass::Refresh_Fonts (void)
 
 ///////////////////////////////////////////////////////////////
 //
+//	ubuntu-touch: the phone's text size, see stylemgr.h
+//
+///////////////////////////////////////////////////////////////
+void
+StyleMgrClass::Set_Phone_Font_Scale (float scale)
+{
+	scale = Clamp_Phone_Font_Scale (scale);
+	if (scale != Get_Phone_Font_Scale ()) {
+		PhoneFontScale = scale;
+		++FontConfigurationSerial;
+	}
+	return ;
+}
+
+float
+StyleMgrClass::Get_Phone_Font_Scale (void)
+{
+	return (PhoneFontScale < 0.0F) ? Default_Phone_Font_Scale () : PhoneFontScale;
+}
+
+float
+StyleMgrClass::Get_Default_Phone_Font_Scale (void)
+{
+	return Default_Phone_Font_Scale ();
+}
+
+int
+StyleMgrClass::Get_Font_Configuration_Serial (void)
+{
+	return FontConfigurationSerial;
+}
+
+
+///////////////////////////////////////////////////////////////
+//
 //	Shutdown
 //
 ////////////////////////////////////////////////////////////////
@@ -455,6 +545,10 @@ StyleMgrClass::Shutdown (void)
 	for (int index = 0; index < FONT_MAX; index ++) {
 		REF_PTR_RELEASE (Fonts[index]);
 	}
+	for (RetiredFont &retired : RetiredFonts) {
+		REF_PTR_RELEASE (retired.Font);
+	}
+	RetiredFonts.clear ();
 
 	//
 	//	Unregister this font with windows
@@ -514,6 +608,34 @@ void
 StyleMgrClass::Assign_Font (Render2DSentenceClass *renderer, FONT_STYLE style)
 {
 	renderer->Set_Font (Fonts[style]);
+	return ;
+}
+
+
+////////////////////////////////////////////////////////////////
+//
+//	Use_Current_Font
+//
+////////////////////////////////////////////////////////////////
+void
+StyleMgrClass::Use_Current_Font (Render2DSentenceClass *renderer)
+{
+	if (renderer == NULL || renderer->Peek_Font () == NULL) {
+		return ;
+	}
+	FontCharsClass *font = renderer->Peek_Font ();
+	for (int index = 0; index < FONT_MAX; index ++) {
+		if (Fonts[index] == font) {
+			return ;	// a current font
+		}
+	}
+	for (size_t index = RetiredFonts.size (); index > 0; index --) {
+		const RetiredFont &retired = RetiredFonts[index - 1];
+		if (retired.Font == font && Fonts[retired.Style] != NULL) {
+			renderer->Set_Font (Fonts[retired.Style]);
+			return ;
+		}
+	}
 	return ;
 }
 
@@ -586,6 +708,7 @@ StyleMgrClass::Render_Title_Text
 	const RectClass &			rect
 )
 {
+	Use_Current_Font (renderer);
 	//
 	//	Set the clipping rectangle
 	//
@@ -646,6 +769,7 @@ StyleMgrClass::Render_Text
 	bool							is_vcentered
 )
 {
+	Use_Current_Font (renderer);
 	//
 	//	Determine what color to render the text in
 	//
@@ -680,6 +804,7 @@ StyleMgrClass::Render_Text
 	bool							is_vcentered
 )
 {
+	Use_Current_Font (renderer);
 	//
 	//	If necessary, assign the clipping rectangle
 	//
@@ -829,6 +954,7 @@ StyleMgrClass::Render_Text
 	JUSTIFICATION				justify
 )
 {
+	Use_Current_Font (renderer);
 	//
 	//	If necessary, assign the clipping rectangle
 	//
@@ -901,6 +1027,7 @@ StyleMgrClass::Render_Wrapped_Text
 	bool							is_enabled	
 )
 {
+	Use_Current_Font (renderer);
 	//
 	//	Determine what color to render the text in
 	//
@@ -936,6 +1063,7 @@ StyleMgrClass::Render_Wrapped_Text_Ex
 	JUSTIFICATION				justify
 )
 {
+	Use_Current_Font (renderer);
 	//
 	//	Determine what color to render the text in
 	//
@@ -974,6 +1102,7 @@ StyleMgrClass::Render_Wrapped_Text_Ex
 	JUSTIFICATION				justify
 )
 {
+	Use_Current_Font (renderer);
 	//
 	//	Enable wrapping
 	//
@@ -1060,6 +1189,7 @@ StyleMgrClass::Render_Wrapped_Text
 	bool							do_vcenter
 )
 {
+	Use_Current_Font (renderer);
 	//
 	//	Enable wrapping
 	//
@@ -1153,6 +1283,7 @@ StyleMgrClass::Render_Glow
 	JUSTIFICATION				justify
 )
 {
+	Use_Current_Font (renderer);
 	renderer->Build_Sentence (text);
 
 	//

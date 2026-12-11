@@ -40,6 +40,7 @@
 #include "Group.h"
 #include "CustomEvents.h"
 #include "DPrint.h"
+#include "scriptpointerparam.h"
 
 
 DECLARE_SCRIPT(MXX_Group_Member_DEL, "GroupName:string")
@@ -80,7 +81,7 @@ DECLARE_SCRIPT(MXX_Group_Member_DEL, "GroupName:string")
 
 		Group* group = controller->FindGroup(mGroupName);
 		assert(group != NULL);
-		group->SendCustomEvent(owner, SCMD_GROUP_EVENT, (int)&info);
+		group->SendCustomEvent(owner, SCMD_GROUP_EVENT, ScriptPointerParam::Encode(&info));	// ubuntu-touch: 64-bit pointers
 		}
 
 	
@@ -97,7 +98,7 @@ DECLARE_SCRIPT(MXX_Group_Member_DEL, "GroupName:string")
 
 		Group* group = controller->FindGroup(mGroupName);
 		assert(group != NULL);
-		group->SendCustomEvent(owner, SCMD_GROUP_EVENT, (int)&info);
+		group->SendCustomEvent(owner, SCMD_GROUP_EVENT, ScriptPointerParam::Encode(&info));	// ubuntu-touch: 64-bit pointers
 		}
 
 
@@ -114,7 +115,7 @@ DECLARE_SCRIPT(MXX_Group_Member_DEL, "GroupName:string")
 
 		Group* group = controller->FindGroup(mGroupName);
 		assert(group != NULL);
-		group->SendCustomEvent(owner, SCMD_GROUP_EVENT, (int)&info);
+		group->SendCustomEvent(owner, SCMD_GROUP_EVENT, ScriptPointerParam::Encode(&info));	// ubuntu-touch: 64-bit pointers
 		}
 
 
@@ -131,7 +132,7 @@ DECLARE_SCRIPT(MXX_Group_Member_DEL, "GroupName:string")
 
 		Group* group = controller->FindGroup(mGroupName);
 		assert(group != NULL);
-		group->SendCustomEvent(owner, SCMD_GROUP_EVENT, (int)&info);
+		group->SendCustomEvent(owner, SCMD_GROUP_EVENT, ScriptPointerParam::Encode(&info));	// ubuntu-touch: 64-bit pointers
 		}
 
 
@@ -140,7 +141,7 @@ DECLARE_SCRIPT(MXX_Group_Member_DEL, "GroupName:string")
 		{
 		if (SCMD_GROUP_EVENT == event)
 			{
-			GroupEventInfo* info = (GroupEventInfo*)data;
+			GroupEventInfo* info = ScriptPointerParam::Decode<GroupEventInfo>(data);	// ubuntu-touch: 64-bit pointers
 			assert(info != NULL);
 
 			int senderID = Commands->Get_ID(sender);

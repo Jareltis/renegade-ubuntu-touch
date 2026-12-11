@@ -72,6 +72,7 @@ public:
 	//	From DialogControlClass
 	//
 	void				Render (void);
+	SliderCtrlClass *	As_SliderCtrlClass (void)	{ return this; }
 
 	//
 	//	Selection management

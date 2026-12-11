@@ -15,6 +15,15 @@
 #define STAGE_BUMPENVMAP_LUM  10.0
 #define STAGE_DOTPRODUCT3     11.0
 
+// ubuntu-touch: GGC_HIGHP marks values that must keep 32 bits on a phone. In GLSL ES a sampler is lowp
+// by default, the shader compiler gives lowp to temporaries computed from a texture sample, and a
+// phone's GPU (Mali) computes lowp and mediump in 16 bits (a desktop GPU in 32 whatever is written).
+#if BGFX_SHADER_LANGUAGE_ESSL
+#	define GGC_HIGHP highp
+#else
+#	define GGC_HIGHP
+#endif
+
 // Fog mode constants (fragment shader)
 #define FOG_NONE           0.0
 #define FOG_ENABLE         1.0
@@ -58,15 +67,19 @@ float ApplyStage0Alpha(float colorOp, float alphaOp, float currentAlpha, vec4 te
     return ApplyAlphaOp(alphaOp, currentAlpha, texel);
 }
 
-vec2 ResolveBumpTexcoord(float colorOp, vec2 uv, vec4 bumpTexel, vec4 bumpMatrix)
+// ubuntu-touch: highp. Without it the stage 1 texture coordinates came out in a lowp temporary (its
+// precision taken from the bump texel, even for draws without bump mapping): 16 bits on a phone, too
+// coarse for coordinates of a texture repeated many times over a surface.
+GGC_HIGHP vec2 ResolveBumpTexcoord(float colorOp, GGC_HIGHP vec2 uv, vec4 bumpTexel, vec4 bumpMatrix)
 {
+    GGC_HIGHP vec2 result = uv;
     if (colorOp > 8.5 && colorOp < 10.5) {
         vec2 bump = bumpTexel.rg * 2.0 - 1.0;
-        return uv + vec2(
+        result += vec2(
             bump.x * bumpMatrix.x + bump.y * bumpMatrix.y,
             bump.x * bumpMatrix.z + bump.y * bumpMatrix.w);
     }
-    return uv;
+    return result;
 }
 
 bool AlphaTestFails(float alpha, float reference, float inverted)

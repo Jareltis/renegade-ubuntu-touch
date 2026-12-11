@@ -451,10 +451,15 @@ DialogMgrClass::Render (void)
 		GameWasInFocus = true;
 	}
 
+	// ubuntu-touch: a new text size (StyleMgrClass::Set_Phone_Font_Scale) is handled like a new
+	// resolution: fonts reloaded, open dialogs laid out again.
+	static int s_last_font_serial = 0;
+	const int font_serial = StyleMgrClass::Get_Font_Configuration_Serial ();
 	const RectClass &screen_resolution = Render2DClass::Get_Screen_Resolution ();
-	if (!s_have_screen_resolution || screen_resolution != s_last_screen_resolution) {
+	if (!s_have_screen_resolution || screen_resolution != s_last_screen_resolution || font_serial != s_last_font_serial) {
 		s_have_screen_resolution = true;
 		s_last_screen_resolution = screen_resolution;
+		s_last_font_serial = font_serial;
 		StyleMgrClass::Refresh_Fonts ();
 
 		for (int index = 0; index < DialogList.Count (); index ++) {

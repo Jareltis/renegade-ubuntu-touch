@@ -3,6 +3,7 @@
 #include <SDL3/SDL_main.h>
 
 #include <cctype>
+#include <cstdio>
 #include <cstdlib>
 #include <iostream>
 #include <sstream>
@@ -14,11 +15,14 @@
 #include "Except.h"
 #include "../Combat/directinput.h"
 #include "../Combat/input.h"
+#include "../Combat/touchcontrols.h"
 #include "gamemode.h"
 #include "init.h"
 #include "mainloop.h"
 #include "msgloop.h"
 #include "../ww3d2/bgfxrenderer.h"
+#include "../ww3d2/presentrotation.h"
+#include "ggcphone.h"
 #include "../ww3d2/ww3d.h"
 #include "../wwui/dialogmgr.h"
 #include "renegade_build_config.h"
@@ -283,6 +287,18 @@ bool Query_Window_Pixel_Size(SDL_Window *window, int &pixel_width, int &pixel_he
         }
     }
 
+    // ubuntu-touch: the game's resolution is the logical size of the present transform (landscape,
+    // possibly scaled down) while the window keeps the phone's portrait pixels.
+    if (GgcPresentRotation::Active()) {
+        int logical_width = 0;
+        int logical_height = 0;
+        GgcPresentRotation::LogicalSize(pixel_width, pixel_height, logical_width, logical_height);
+        if (logical_width > 0 && logical_height > 0) {
+            pixel_width = logical_width;
+            pixel_height = logical_height;
+        }
+    }
+
     return true;
 }
 
@@ -413,6 +429,8 @@ void Sync_Main_Window_State()
 {
     Sync_Window_Size_To_Renderer(Get_Main_Window());
     Sync_Text_Input_State();
+    // ubuntu-touch: display kept on while in front, fullscreen kept, fast CPU cores.
+    GgcPhone::Frame(Get_Main_Window());
 }
 
 int Map_Console_Key(const SDL_Event &event)
@@ -617,6 +635,7 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[])
     *appstate = app;
 
     app->smoke_test = HasArgument(argc, argv, "--headless-smoke");
+    GgcPhone::Install_Crash_Handler();
 
     PrintCommandoBanner();
     Force_Link_Client_UI();
@@ -634,6 +653,17 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[])
     const std::string command_line = Build_Command_Line(argc, argv);
 
 
+    // ubuntu-touch: the name the sound server shows for the game's audio stream (and remembers its
+    // volume by), instead of "SDL Application".
+    SDL_SetHint(SDL_HINT_APP_NAME, "C&C Renegade");
+
+    // ubuntu-touch: with the touch controls on, fingers are handled by them; SDL's own touch-to-mouse
+    // emulation would double every tap.
+    if (TouchControls::Is_Enabled()) {
+        SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
+        SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
+    }
+
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) {
         std::cerr << "SDL_Init failed: " << SDL_GetError() << '\n';
         app->exit_code = EXIT_FAILURE;
@@ -645,6 +675,9 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[])
         app->exit_code = EXIT_FAILURE;
         return Get_App_Result_From_Exit_Code(app->exit_code);
     }
+    // ubuntu-touch: the player's text size and render resolution (the registry is ready now), before
+    // the window and the fonts are made
+    GgcPhone::Load_Display_Settings();
 
     if (!cUserOptions::Parse_Command_Line(command_line.c_str())) {
         app->exit_code = EXIT_FAILURE;
@@ -667,12 +700,28 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[])
     }
 
     SDL_SetStringProperty(window_props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, "Renegade");
-    SDL_SetNumberProperty(window_props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, 1280);
-    SDL_SetNumberProperty(window_props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, 720);
+    // ubuntu-touch: GGC_WINDOW_SIZE=WxH starts with another window size (desktop tests of the phone
+    // layout use a portrait window, e.g. 540x1170).
+    int initial_window_width = 1280;
+    int initial_window_height = 720;
+    if (const char *size = SDL_getenv("GGC_WINDOW_SIZE"); size != nullptr) {
+        int w = 0;
+        int h = 0;
+        if (std::sscanf(size, "%dx%d", &w, &h) == 2 && w >= 64 && h >= 64) {
+            initial_window_width = w;
+            initial_window_height = h;
+        }
+    }
+    SDL_SetNumberProperty(window_props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, initial_window_width);
+    SDL_SetNumberProperty(window_props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, initial_window_height);
     SDL_SetBooleanProperty(window_props, SDL_PROP_WINDOW_CREATE_HIGH_PIXEL_DENSITY_BOOLEAN, true);
     SDL_SetBooleanProperty(window_props, SDL_PROP_WINDOW_CREATE_HIDDEN_BOOLEAN, app->smoke_test);
     SDL_SetBooleanProperty(window_props, SDL_PROP_WINDOW_CREATE_RESIZABLE_BOOLEAN, !app->smoke_test);
     SDL_SetBooleanProperty(window_props, SDL_PROP_WINDOW_CREATE_EXTERNAL_GRAPHICS_CONTEXT_BOOLEAN, true);
+    // ubuntu-touch: a phone window fills the screen (GGC_FULLSCREEN=1 from the launcher script).
+    if (const char *fullscreen = SDL_getenv("GGC_FULLSCREEN"); fullscreen != nullptr && std::atoi(fullscreen) != 0) {
+        SDL_SetBooleanProperty(window_props, SDL_PROP_WINDOW_CREATE_FULLSCREEN_BOOLEAN, true);
+    }
     Configure_Renderer_Window_Properties(window_props);
 #ifdef __EMSCRIPTEN__
     SDL_SetStringProperty(window_props, SDL_PROP_WINDOW_CREATE_EMSCRIPTEN_CANVAS_ID_STRING, "#canvas");
@@ -688,6 +737,13 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[])
 
     if (!app->smoke_test) {
         Ensure_Window_Visible(app->window);
+    }
+
+    // ubuntu-touch: a phone window fills the screen (desktop fullscreen, no mode change).
+    if (!app->smoke_test && GgcPhone::Wants_Fullscreen()) {
+        SDL_SetWindowFullscreenMode(app->window, nullptr);
+        SDL_SetWindowFullscreen(app->window, true);
+        SDL_SyncWindow(app->window);
     }
 
     std::cout << "  SDL runtime platform: " << SDL_GetPlatform() << '\n';

@@ -901,6 +901,29 @@ DialogBaseClass::Send_Mouse_Input (DialogControlClass *control, const Vector2 &m
 
 ////////////////////////////////////////////////////////////////
 //
+//	Is_Near_Slider
+//
+//	ubuntu-touch: at either end of its range a slider's thumb sticks out of the control by half its
+// width; a press there (a finger on the thumb) still belongs to the slider. Only asked for points
+// that are in no control at all.
+//
+////////////////////////////////////////////////////////////////
+static bool
+Is_Near_Slider (DialogControlClass *control, const Vector2 &pos)
+{
+	if (control == NULL || control->As_SliderCtrlClass () == NULL) {
+		return false;
+	}
+	RectClass rect = control->Get_Window_Rect ();
+	const float margin = rect.Height () * 0.5F;
+	rect.Left	-= margin;
+	rect.Right	+= margin;
+	return rect.Contains (pos);
+}
+
+
+////////////////////////////////////////////////////////////////
+//
 //	Update_Mouse_State
 //
 ////////////////////////////////////////////////////////////////
@@ -953,6 +976,23 @@ DialogBaseClass::Update_Mouse_State (void)
 			current_control = control_list[index];
 			mouse_over_control = true;
 			break;
+		}
+	}
+
+	//
+	//	ubuntu-touch: a finger on a slider's thumb that sticks out of the control (Is_Near_Slider).
+	//
+	for (int index = control_list.Count () - 1; !mouse_over_control && index >= 0; index --) {
+		if (Is_Near_Slider (control_list[index], screen_pos)) {
+			if (	DialogMgrClass::Is_Button_Down (VK_LBUTTON) &&
+					!DialogMgrClass::Was_Button_Down (VK_LBUTTON) &&
+					control_list[index]->Wants_Focus () &&
+					control_list[index]->Is_Enabled ())
+			{
+				DialogMgrClass::Set_Focus (control_list[index]);
+			}
+			current_control = control_list[index];
+			mouse_over_control = true;
 		}
 	}
 
@@ -1468,6 +1508,15 @@ DialogBaseClass::Find_Control (const Vector2 &mouse_pos)
 			//
 			retval = control_list[index];
 			break;
+		}
+	}
+
+	//
+	//	ubuntu-touch: a finger on a slider's thumb that sticks out of the control (Is_Near_Slider).
+	//
+	for (int index = control_list.Count () - 1; retval == NULL && index >= 0; index --) {
+		if (Is_Near_Slider (control_list[index], mouse_pos)) {
+			retval = control_list[index];
 		}
 	}
 

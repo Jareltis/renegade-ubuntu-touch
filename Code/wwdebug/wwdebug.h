@@ -152,10 +152,16 @@ void					WWDebug_DBWin32_Message_Handler( const char * message);
 ** The WWDEBUG_BREAK macro will cause the application to break into
 ** the debugger...
 */
+/*
+** ubuntu-touch: without a debugger SIGTRAP ends the process, and the game asserts on harmless things
+** (e.g. "file != NULL" for CONFIG.DAT before the first save). Only break when a debugger is attached;
+** otherwise the assert is logged and the game goes on, as the release build of the original did.
+*/
+bool					WWDebug_Debugger_Attached(void);
 #if defined(_MSC_VER) && defined(_WIN32)
 #define WWDEBUG_BREAK							__debugbreak()
 #else
-#define WWDEBUG_BREAK							raise(SIGTRAP)
+#define WWDEBUG_BREAK							do { if (WWDebug_Debugger_Attached()) { raise(SIGTRAP); } } while (0)
 #endif
 
 /*

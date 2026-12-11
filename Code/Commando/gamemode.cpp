@@ -59,6 +59,7 @@
 #include "diagnostics.h"
 #include "textureloader.h"
 #include "BINKMovie.h"
+#include "touchcontrols.h"
 //#include "helptext.h"
 #include "cnetwork.h"
 #include "ConsoleMode.h"
@@ -289,6 +290,12 @@ void	GameModeManager::Render( void )
 		{
 			WWPROFILE( "cDiagnostics" );
 			cDiagnostics::Render();
+		}
+
+		// ubuntu-touch: the on-screen touch controls (shooter mode only), over the HUD and dialogs.
+		if (GameInFocus) {
+			WWPROFILE( "TouchControls" );
+			TouchControls::Render();
 		}
 
 		/*

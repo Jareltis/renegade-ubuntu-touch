@@ -12,6 +12,7 @@
 #include <SDL3_mixer/SDL_mixer.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <array>
 #include <cmath>
 #include <cstring>
@@ -132,8 +133,13 @@ bool Ensure_Mixer(LPWAVEFORMAT format = nullptr)
     g_mixer = MIX_CreateMixerDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec);
     if (g_mixer == nullptr) {
         Set_Last_Error_From_SDL();
+        // ubuntu-touch: say so in the log, a silent game is otherwise hard to tell from a quiet one
+        std::fprintf(stderr, "WWAudio: no mixer device (%s, driver %s)\n", g_last_error.c_str(),
+            SDL_GetCurrentAudioDriver() != nullptr ? SDL_GetCurrentAudioDriver() : "none");
         return false;
     }
+    std::fprintf(stderr, "WWAudio: mixer device open (%d Hz, %d channels, driver %s)\n", spec.freq, spec.channels,
+        SDL_GetCurrentAudioDriver() != nullptr ? SDL_GetCurrentAudioDriver() : "none");
 
     MIX_SetMixerGain(g_mixer, 1.0f);
     return true;

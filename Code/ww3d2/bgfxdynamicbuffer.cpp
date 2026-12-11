@@ -419,6 +419,12 @@ SortingVertexBufferClass::~SortingVertexBufferClass()
 	delete[] VertexBuffer;
 }
 
+static uint32_t Next_Render_Vertex_Buffer_Serial()
+{
+	static uint32_t serial = 0;
+	return ++serial;
+}
+
 RenderVertexBufferClass::RenderVertexBufferClass(unsigned FVF, unsigned short vertex_count_, UsageType, unsigned type)
 #if !RENEGADE_WITH_BGFX_RENDERER
 	: VertexBufferClass(type, FVF, vertex_count_), VertexBuffer(nullptr)
@@ -427,7 +433,8 @@ RenderVertexBufferClass::RenderVertexBufferClass(unsigned FVF, unsigned short ve
 	  BgfxVertexBuffer(BGFX_INVALID_HANDLE),
 	  BgfxVertexBufferDirty(true),
 	  VertexData(static_cast<size_t>(Vertex_Format_Info().Get_Vertex_Size()) * vertex_count_),
-	  BgfxLayoutInitialized(false)
+	  BgfxLayoutInitialized(false),
+	  Serial(Next_Render_Vertex_Buffer_Serial())
 #endif
 {
 	WWASSERT(type == BUFFER_TYPE_RENDER || type == BUFFER_TYPE_DYNAMIC_RENDER);
@@ -603,6 +610,9 @@ const bgfx::VertexLayout &RenderVertexBufferClass::Get_Bgfx_Vertex_Layout() cons
 
 void RenderVertexBufferClass::Mark_Bgfx_Buffer_Dirty()
 {
+	// ubuntu-touch: every write (they all come here) gives the contents a new serial: a per-frame
+	// stream copy of the old contents (bgfxrenderer.cpp, StreamCopy) is then not used for them
+	Serial = Next_Render_Vertex_Buffer_Serial();
 	if (bgfx::isValid(BgfxVertexBuffer)) {
 		if (BgfxRenderer::Is_Initted()) {
 			bgfx::destroy(BgfxVertexBuffer);
@@ -647,6 +657,78 @@ bool RenderVertexBufferClass::Sync_Bgfx_Buffer() const
 }
 #endif
 
+
+// ubuntu-touch: GGC_DRAW_PROFILE=1 also counts the dynamic render buffers by the code that asks for
+// them (return address, reported as an offset into the executable for addr2line) and their vertices.
+#include <dlfcn.h>
+#include <cstdio>
+#include <cstdlib>
+#include <map>
+#include <vector>
+#include <algorithm>
+
+namespace
+{
+	struct DynamicCallerStats
+	{
+		uint32_t Count = 0;
+		uint64_t Vertices = 0;
+	};
+	std::map<void *, DynamicCallerStats> DynamicCallers;
+	std::map<void *, DynamicCallerStats> DynamicDrawCallers;
+
+	void Report_Callers(const char *title, std::map<void *, DynamicCallerStats> &callers, unsigned frames)
+	{
+		std::vector<std::pair<void *, DynamicCallerStats>> sorted(callers.begin(), callers.end());
+		std::sort(sorted.begin(), sorted.end(), [](const auto &a, const auto &b) { return a.second.Vertices > b.second.Vertices; });
+		std::fprintf(stderr, "[draws] %s (per frame):", title);
+		int shown = 0;
+		for (const auto &entry : sorted) {
+			Dl_info info = {};
+			uintptr_t offset = reinterpret_cast<uintptr_t>(entry.first);
+			if (dladdr(entry.first, &info) != 0 && info.dli_fbase != nullptr) {
+				offset -= reinterpret_cast<uintptr_t>(info.dli_fbase);
+			}
+			std::fprintf(stderr, " 0x%lx: %.1f x, %.0f verts;", static_cast<unsigned long>(offset),
+				double(entry.second.Count) / frames, double(entry.second.Vertices) / frames);
+			if (++shown == 8) {
+				break;
+			}
+		}
+		std::fprintf(stderr, "\n");
+		callers.clear();
+	}
+
+	bool Dynamic_Profile_On()
+	{
+		static int enabled = -1;
+		if (enabled < 0) {
+			const char *value = std::getenv("GGC_DRAW_PROFILE");
+			enabled = (value != nullptr && value[0] == '1') ? 1 : 0;
+		}
+		return enabled != 0;
+	}
+}
+
+void Dynamic_VB_Profile_Report(unsigned frames)
+{
+	if (!Dynamic_Profile_On() || frames == 0) {
+		return;
+	}
+	Report_Callers("dynamic render buffers by caller", DynamicCallers, frames);
+	Report_Callers("draws with per-frame vertices by caller", DynamicDrawCallers, frames);
+}
+
+void Dynamic_Draw_Profile_Note(void *caller, unsigned vertex_count)
+{
+	if (!Dynamic_Profile_On()) {
+		return;
+	}
+	DynamicCallerStats &stats = DynamicDrawCallers[caller];
+	++stats.Count;
+	stats.Vertices += vertex_count;
+}
+
 DynamicVBAccessClass::DynamicVBAccessClass(unsigned type, unsigned fvf, unsigned short vertex_count)
 	: FVFInfo(kDynamicFVFInfo), Type(type), VertexCount(vertex_count), VertexBufferOffset(0), VertexBuffer(nullptr)
 {
@@ -654,6 +736,11 @@ DynamicVBAccessClass::DynamicVBAccessClass(unsigned type, unsigned fvf, unsigned
 	WWASSERT(Type == BUFFER_TYPE_DYNAMIC_RENDER || Type == BUFFER_TYPE_DYNAMIC_SORTING);
 	if (Type == BUFFER_TYPE_DYNAMIC_RENDER) {
 		Allocate_Render_Dynamic_Buffer();
+		if (Dynamic_Profile_On()) {
+			DynamicCallerStats &stats = DynamicCallers[__builtin_return_address(0)];
+			++stats.Count;
+			stats.Vertices += vertex_count;
+		}
 	} else {
 		Allocate_Sorting_Dynamic_Buffer();
 	}

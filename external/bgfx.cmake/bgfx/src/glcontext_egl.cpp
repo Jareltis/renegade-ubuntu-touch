@@ -10,6 +10,12 @@
 
 #	if BGFX_USE_EGL
 
+#		include <condition_variable>
+#		include <mutex>
+#		include <thread>
+#		include <stdio.h>
+#		include <stdlib.h>
+
 #		if BX_PLATFORM_RPI
 #			include <X11/Xlib.h>
 #			include <bcm_host.h>
@@ -58,6 +64,7 @@ namespace bgfx { namespace gl
 	EGL_IMPORT_FUNC(PFNEGLQUERYSTRINGPROC,          eglQueryString);          \
 	EGL_IMPORT_FUNC(PFNEGLGETCONFIGSPROC,           eglGetConfigs);           \
 	EGL_IMPORT_FUNC(PFNEGLGETCONFIGATTRIBPROC,      eglGetConfigAttrib);      \
+	EGL_IMPORT_FUNC(PFNEGLQUERYSURFACEPROC,         eglQuerySurface);         \
 
 #define EGL_IMPORT_FUNC(_proto, _func) _proto _func
 EGL_IMPORT
@@ -147,6 +154,500 @@ WL_EGL_IMPORT
 #	include "glimports.h"
 
 	static EGLint s_contextAttrs[16];
+
+	// ---------------------------------------------------------------------------------------------
+	// ubuntu-touch: GGC_PRESENT_THREAD=1 (a Wayland window): the window surface belongs to a thread of
+	// its own, which copies each finished frame into it and swaps. On Ubuntu Touch, libhybris' Wayland
+	// platform makes eglSwapBuffers wait until the GPU has finished all the work sent before it (a
+	// fence in finishSwap), so with the swap on the render thread the CPU's work on the next frame
+	// never overlapped the GPU's work on the last one, and a frame took the sum of both. The render
+	// thread now draws the window's picture into one of two frame buffers (renderer_gl.cpp,
+	// ggcEnsureProxies) and hands it over with a fence; only this thread waits in eglSwapBuffers.
+	// It can be switched off and on between frames (GlContext::ggcSwitchPresenter, the game's
+	// bgfx::ggcSetPresentThread): off, the thread lets go of the window surface and the render thread
+	// presents as before; the thread itself stays, idle, for the next time.
+	// ---------------------------------------------------------------------------------------------
+	enum GgcPresenterCommand
+	{
+		GGC_PRESENTER_NONE = 0,
+		GGC_PRESENTER_RELEASE,  // let go of the window surface (the render thread takes it)
+		GGC_PRESENTER_TAKE,     // take the window surface again (the render thread has let go of it)
+	};
+
+	struct GgcPresenter
+	{
+		EGLDisplay display;
+		EGLSurface surface;
+		EGLContext context;
+		struct wl_egl_window* eglWindow;
+		std::thread thread;
+		std::mutex mutex;
+		std::condition_variable cv;
+		bool started;
+		bool failed;
+		bool quit;
+		bool active;            // this thread holds the window surface
+		int command;            // GgcPresenterCommand, from the render thread
+		bool commandDone;
+		bool hasFrame;          // a frame waits to be presented
+		uint32_t frameTexture;
+		GLsync frameFence;
+		uint32_t frameSlot;
+		bool slotBusy[2];       // a frame buffer the render thread must not draw into yet
+		bool resize;            // wl_egl_window_resize, on this thread before its next swap
+		int resizeWidth;
+		int resizeHeight;
+		int swapInterval;       // eglSwapInterval for this thread's surface; -1: unchanged
+		GLuint program;
+		GLint frameLocation;
+		bool shotRequested;     // ggcRequestWindowShot: the window's picture as it is sent to the shell
+		char shotPath[256];
+	};
+
+	static GgcPresenter* s_ggcPresenter = NULL;
+
+	// ubuntu-touch: the next presented frame as the window shows it, read back after the copy
+	// (32-bit TGA); the live test feed's "winshot <path>" (ggcphone.cpp)
+	bool ggcRequestWindowShot(const char* _path)
+	{
+		GgcPresenter* p = s_ggcPresenter;
+		if (NULL == p)
+		{
+			return false;
+		}
+		std::lock_guard<std::mutex> lock(p->mutex);
+		if (!p->active)
+		{
+			return false;   // switched off: the render thread presents
+		}
+		bx::strCopy(p->shotPath, sizeof(p->shotPath), _path);
+		p->shotRequested = true;
+		return true;
+	}
+
+	static void ggcWriteWindowShot(const char* _path, int _width, int _height)
+	{
+		if (_width <= 0 || _height <= 0)
+		{
+			return;
+		}
+		const size_t size = size_t(_width) * size_t(_height) * 4;
+		uint8_t* pixels = (uint8_t*)malloc(size);
+		if (NULL == pixels)
+		{
+			return;
+		}
+		glPixelStorei(GL_PACK_ALIGNMENT, 1);
+		glReadPixels(0, 0, _width, _height, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+		for (size_t ii = 0; ii < size; ii += 4)
+		{
+			const uint8_t red = pixels[ii];
+			pixels[ii] = pixels[ii + 2];
+			pixels[ii + 2] = red;
+		}
+		FILE* file = fopen(_path, "wb");
+		if (NULL != file)
+		{
+			// uncompressed true colour, origin at the bottom left like glReadPixels' rows
+			uint8_t header[18] = {};
+			header[2] = 2;
+			header[12] = uint8_t(_width & 0xff);
+			header[13] = uint8_t(_width >> 8);
+			header[14] = uint8_t(_height & 0xff);
+			header[15] = uint8_t(_height >> 8);
+			header[16] = 32;
+			header[17] = 8;
+			fwrite(header, 1, sizeof(header), file);
+			fwrite(pixels, 1, size, file);
+			fclose(file);
+			fprintf(stderr, "[ggc] present thread: window shot %dx%d -> %s\n", _width, _height, _path);
+		}
+		free(pixels);
+	}
+
+	static GLuint ggcCompileShader(GLenum _type, const char* _source)
+	{
+		GLuint shader = glCreateShader(_type);
+		glShaderSource(shader, 1, &_source, NULL);
+		glCompileShader(shader);
+		GLint compiled = 0;
+		glGetShaderiv(shader, GL_COMPILE_STATUS, &compiled);
+		if (0 == compiled)
+		{
+			char info[512] = {};
+			glGetShaderInfoLog(shader, sizeof(info), NULL, info);
+			fprintf(stderr, "[ggc] present thread: shader: %s\n", info);
+			glDeleteShader(shader);
+			return 0;
+		}
+		return shader;
+	}
+
+	static bool ggcCreateBlitProgram(GgcPresenter& _p)
+	{
+		static const char* vs =
+			"#version 300 es\n"
+			"out vec2 v_uv;\n"
+			"void main()\n"
+			"{\n"
+			"	vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));\n"
+			"	v_uv = p;\n"
+			"	gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n"
+			"}\n";
+		static const char* fs =
+			"#version 300 es\n"
+			"precision mediump float;\n"
+			"uniform sampler2D s_frame;\n"
+			"in vec2 v_uv;\n"
+			"out vec4 o_color;\n"
+			"void main()\n"
+			"{\n"
+			"	o_color = vec4(texture(s_frame, v_uv).rgb, 1.0);\n"
+			"}\n";
+		const GLuint vertex = ggcCompileShader(GL_VERTEX_SHADER, vs);
+		const GLuint fragment = ggcCompileShader(GL_FRAGMENT_SHADER, fs);
+		if (0 == vertex || 0 == fragment)
+		{
+			return false;
+		}
+		_p.program = glCreateProgram();
+		glAttachShader(_p.program, vertex);
+		glAttachShader(_p.program, fragment);
+		glLinkProgram(_p.program);
+		glDeleteShader(vertex);
+		glDeleteShader(fragment);
+		GLint linked = 0;
+		glGetProgramiv(_p.program, GL_LINK_STATUS, &linked);
+		if (0 == linked)
+		{
+			fprintf(stderr, "[ggc] present thread: the copy program does not link\n");
+			return false;
+		}
+		_p.frameLocation = glGetUniformLocation(_p.program, "s_frame");
+		return true;
+	}
+
+	static void ggcPresentThreadMain(GgcPresenter* _p)
+	{
+		GgcPresenter& p = *_p;
+		bool ok = EGL_FALSE != eglMakeCurrent(p.display, p.surface, p.surface, p.context);
+		if (ok)
+		{
+			ok = ggcCreateBlitProgram(p);
+		}
+		{
+			std::lock_guard<std::mutex> lock(p.mutex);
+			p.started = true;
+			p.failed = !ok;
+			p.active = ok;
+		}
+		p.cv.notify_all();
+		if (!ok)
+		{
+			eglMakeCurrent(p.display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+			eglReleaseThread();
+			return;
+		}
+
+		for (;;)
+		{
+			uint32_t texture = 0;
+			GLsync fence = NULL;
+			uint32_t slot = 0;
+			bool resize = false;
+			int width = 0;
+			int height = 0;
+			int interval = -1;
+			int command = GGC_PRESENTER_NONE;
+			{
+				std::unique_lock<std::mutex> lock(p.mutex);
+				p.cv.wait(lock, [&p] { return p.quit || p.hasFrame || GGC_PRESENTER_NONE != p.command; });
+				command = p.command;
+				if (GGC_PRESENTER_NONE == command && !p.hasFrame)
+				{
+					break;
+				}
+				resize = p.resize;
+				width = p.resizeWidth;
+				height = p.resizeHeight;
+				p.resize = false;
+				interval = p.swapInterval;
+				p.swapInterval = -1;
+				if (GGC_PRESENTER_NONE == command)
+				{
+					texture = p.frameTexture;
+					fence = p.frameFence;
+					slot = p.frameSlot;
+					p.hasFrame = false;
+				}
+			}
+			p.cv.notify_all();
+
+			if (resize && NULL != p.eglWindow)
+			{
+				wl_egl_window_resize(p.eglWindow, width, height, 0, 0);
+			}
+
+			if (GGC_PRESENTER_NONE != command)
+			{
+				// switched off: the window surface goes to the render thread (this context stays, without
+				// a surface, for the next time); switched on again: it comes back here
+				bool active = false;
+				if (GGC_PRESENTER_TAKE == command)
+				{
+					active = EGL_FALSE != eglMakeCurrent(p.display, p.surface, p.surface, p.context);
+					if (active && interval >= 0)
+					{
+						eglSwapInterval(p.display, interval);
+					}
+				}
+				else
+				{
+					eglMakeCurrent(p.display, EGL_NO_SURFACE, EGL_NO_SURFACE, p.context);
+				}
+				{
+					std::lock_guard<std::mutex> lock(p.mutex);
+					p.active = active;
+					p.command = GGC_PRESENTER_NONE;
+					p.commandDone = true;
+				}
+				p.cv.notify_all();
+				continue;
+			}
+			if (interval >= 0)
+			{
+				eglSwapInterval(p.display, interval);
+			}
+			if (NULL != fence)
+			{
+				// the GPU waits for the render thread's frame (glWaitSync), not this thread: a frame
+				// more per second on the phone; GGC_PRESENT_WAIT=cpu makes this thread wait instead
+				static const bool gpuWait = NULL == getenv("GGC_PRESENT_WAIT") || 'c' != getenv("GGC_PRESENT_WAIT")[0];
+				if (gpuWait)
+				{
+					glWaitSync(fence, 0, GL_TIMEOUT_IGNORED);
+				}
+				else
+				{
+					while (GL_TIMEOUT_EXPIRED == glClientWaitSync(fence, 0, UINT64_C(100000000) ) )
+					{
+					}
+				}
+				glDeleteSync(fence);
+			}
+
+			EGLint surfaceWidth = 0;
+			EGLint surfaceHeight = 0;
+			eglQuerySurface(p.display, p.surface, EGL_WIDTH, &surfaceWidth);
+			eglQuerySurface(p.display, p.surface, EGL_HEIGHT, &surfaceHeight);
+			glBindFramebuffer(GL_FRAMEBUFFER, 0);
+			glViewport(0, 0, surfaceWidth, surfaceHeight);
+			glDisable(GL_SCISSOR_TEST);
+			glDisable(GL_BLEND);
+			glDisable(GL_DEPTH_TEST);
+			glDisable(GL_STENCIL_TEST);
+			glDisable(GL_CULL_FACE);
+			glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+			glUseProgram(p.program);
+			glActiveTexture(GL_TEXTURE0);
+			glBindTexture(GL_TEXTURE_2D, texture);
+			glUniform1i(p.frameLocation, 0);
+			glDrawArrays(GL_TRIANGLES, 0, 3);
+			{
+				char shotPath[256] = {};
+				{
+					std::lock_guard<std::mutex> lock(p.mutex);
+					if (p.shotRequested)
+					{
+						bx::strCopy(shotPath, sizeof(shotPath), p.shotPath);
+						p.shotRequested = false;
+					}
+				}
+				if ('\0' != shotPath[0])
+				{
+					ggcWriteWindowShot(shotPath, surfaceWidth, surfaceHeight);
+				}
+			}
+			eglSwapBuffers(p.display, p.surface);
+
+			{
+				std::lock_guard<std::mutex> lock(p.mutex);
+				p.slotBusy[slot] = false;
+			}
+			p.cv.notify_all();
+		}
+
+		glDeleteProgram(p.program);
+		eglMakeCurrent(p.display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+		eglReleaseThread();
+	}
+
+	// The present thread is started at the context's creation when GGC_PRESENT_THREAD=1, or later, between
+	// frames, the first time the game switches it on (ggcSwitchPresenter). If it cannot be started here,
+	// the render thread presents and no other attempt is made.
+	void GlContext::ggcStartPresenter()
+	{
+		m_ggcPresenterFailed = true;
+#	if BX_PLATFORM_LINUX
+		const char* extensions = eglQueryString(m_display, EGL_EXTENSIONS);
+		if (NULL == m_eglWindow)
+		{
+			fprintf(stderr, "[ggc] present thread: off (not a Wayland window)\n");
+			return;
+		}
+		if (NULL == extensions || bx::findIdentifierMatch(extensions, "EGL_KHR_surfaceless_context").isEmpty() )
+		{
+			fprintf(stderr, "[ggc] present thread: off (no EGL_KHR_surfaceless_context)\n");
+			return;
+		}
+		if (NULL == glFenceSync || NULL == glWaitSync || NULL == glDeleteSync)
+		{
+			fprintf(stderr, "[ggc] present thread: off (no fence syncs)\n");
+			return;
+		}
+		EGLContext context = eglCreateContext(m_display, m_config, m_context, s_contextAttrs);
+		if (EGL_NO_CONTEXT == context)
+		{
+			fprintf(stderr, "[ggc] present thread: off (shared context: EGL error 0x%x)\n", eglGetError() );
+			return;
+		}
+		// from now on this thread draws without a surface; the window surface is the present thread's
+		if (EGL_FALSE == eglMakeCurrent(m_display, EGL_NO_SURFACE, EGL_NO_SURFACE, m_context) )
+		{
+			fprintf(stderr, "[ggc] present thread: off (surfaceless: EGL error 0x%x)\n", eglGetError() );
+			eglDestroyContext(m_display, context);
+			return;
+		}
+		GgcPresenter* p = new GgcPresenter();
+		p->display = m_display;
+		p->surface = m_surface;
+		p->context = context;
+		p->eglWindow = m_eglWindow;
+		p->swapInterval = m_ggcSwapInterval;
+		p->thread = std::thread(ggcPresentThreadMain, p);
+		{
+			std::unique_lock<std::mutex> lock(p->mutex);
+			p->cv.wait(lock, [p] { return p->started; });
+		}
+		if (p->failed)
+		{
+			p->thread.join();
+			eglDestroyContext(m_display, context);
+			delete p;
+			eglMakeCurrent(m_display, m_surface, m_surface, m_context);
+			fprintf(stderr, "[ggc] present thread: off (it could not start)\n");
+			return;
+		}
+		m_ggcPresenter = p;
+		s_ggcPresenter = p;
+		m_ggcPresenting = true;
+		m_ggcPresenterFailed = false;
+		fprintf(stderr, "[ggc] present thread: on\n");
+#	endif // BX_PLATFORM_LINUX
+	}
+
+	// a command to the present thread, answered before this returns
+	static void ggcPresenterCommand(GgcPresenter& _p, int _command, int _swapInterval)
+	{
+		{
+			std::lock_guard<std::mutex> lock(_p.mutex);
+			_p.command = _command;
+			_p.commandDone = false;
+			if (0 <= _swapInterval)
+			{
+				_p.swapInterval = _swapInterval;
+			}
+		}
+		_p.cv.notify_all();
+		std::unique_lock<std::mutex> lock(_p.mutex);
+		_p.cv.wait(lock, [&_p] { return _p.commandDone; });
+	}
+
+	// Render thread, between frames (renderer_gl.cpp, ggcApplyPresentMode): the window surface goes to
+	// the present thread (on) or comes back to this thread (off). The frame buffers that stand in for
+	// the window are the renderer's business.
+	void GlContext::ggcSwitchPresenter(bool _on)
+	{
+		if (_on == m_ggcPresenting || NULL == m_display)
+		{
+			return;
+		}
+		if (_on)
+		{
+			if (NULL == m_ggcPresenter)
+			{
+				if (!m_ggcPresenterFailed)
+				{
+					ggcStartPresenter();
+				}
+				return;
+			}
+			// this thread lets go of the window first: a surface is current in one thread at a time
+			eglMakeCurrent(m_display, EGL_NO_SURFACE, EGL_NO_SURFACE, m_context);
+			ggcPresenterCommand(*m_ggcPresenter, GGC_PRESENTER_TAKE, m_ggcSwapInterval);
+			bool active = false;
+			{
+				std::lock_guard<std::mutex> lock(m_ggcPresenter->mutex);
+				active = m_ggcPresenter->active;
+			}
+			if (!active)
+			{
+				eglMakeCurrent(m_display, m_surface, m_surface, m_context);
+				m_ggcPresenterFailed = true;
+				fprintf(stderr, "[ggc] present thread: it could not take the window again; staying off\n");
+				return;
+			}
+			m_ggcPresenting = true;
+			fprintf(stderr, "[ggc] present thread: on again\n");
+		}
+		else
+		{
+			if (NULL == m_ggcPresenter)
+			{
+				return;
+			}
+			// the frames already handed over are presented first
+			ggcWaitIdle();
+			ggcPresenterCommand(*m_ggcPresenter, GGC_PRESENTER_RELEASE, -1);
+			m_ggcPresenting = false;
+			eglMakeCurrent(m_display, m_surface, m_surface, m_context);
+			if (0 <= m_ggcSwapInterval)
+			{
+				eglSwapInterval(m_display, m_ggcSwapInterval);
+			}
+			fprintf(stderr, "[ggc] present thread: off (the render thread presents)\n");
+		}
+	}
+
+	void GlContext::ggcPresent(uint32_t _texture, void* _fence, uint32_t _slot)
+	{
+		GgcPresenter& p = *m_ggcPresenter;
+		{
+			// one frame waits at a time: the render thread runs at most one frame ahead of the window
+			std::unique_lock<std::mutex> lock(p.mutex);
+			p.cv.wait(lock, [&p] { return !p.hasFrame; });
+			p.frameTexture = _texture;
+			p.frameFence = (GLsync)_fence;
+			p.frameSlot = _slot;
+			p.slotBusy[_slot] = true;
+			p.hasFrame = true;
+		}
+		p.cv.notify_all();
+	}
+
+	void GlContext::ggcWaitSlotFree(uint32_t _slot)
+	{
+		GgcPresenter& p = *m_ggcPresenter;
+		std::unique_lock<std::mutex> lock(p.mutex);
+		p.cv.wait(lock, [&p, _slot] { return !p.slotBusy[_slot]; });
+	}
+
+	void GlContext::ggcWaitIdle()
+	{
+		GgcPresenter& p = *m_ggcPresenter;
+		std::unique_lock<std::mutex> lock(p.mutex);
+		p.cv.wait(lock, [&p] { return !p.hasFrame && !p.slotBusy[0] && !p.slotBusy[1]; });
+	}
 
 	struct SwapChainGL
 	{
@@ -613,9 +1114,15 @@ WL_EGL_IMPORT
 			m_current = NULL;
 
 			eglSwapInterval(m_display, 0);
+			m_ggcSwapInterval = 0;
 		}
 
 		import();
+
+		if (NULL != m_display && ggcPresentThreadWanted() )
+		{
+			ggcStartPresenter();
+		}
 
 		g_internalData.context = m_context;
 	}
@@ -625,6 +1132,21 @@ WL_EGL_IMPORT
 		BX_TRACE("GLContext::destroy()");
 		if (NULL != m_display)
 		{
+			if (NULL != m_ggcPresenter)
+			{
+				GgcPresenter* p = m_ggcPresenter;
+				s_ggcPresenter = NULL;
+				{
+					std::lock_guard<std::mutex> lock(p->mutex);
+					p->quit = true;
+				}
+				p->cv.notify_all();
+				p->thread.join();
+				eglDestroyContext(m_display, p->context);
+				delete p;
+				m_ggcPresenter = NULL;
+				m_ggcPresenting = false;
+			}
 			EGL_CHECK(eglMakeCurrent(m_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT) );
 			EGL_CHECK(eglDestroyContext(m_display, m_context) );
 			EGL_CHECK(eglDestroySurface(m_display, m_surface) );
@@ -683,7 +1205,15 @@ WL_EGL_IMPORT
 			)
 			);
 #	elif BX_PLATFORM_LINUX
-		if (NULL != m_eglWindow)
+		if (m_ggcPresenting)
+		{
+			// the window surface is the present thread's: it resizes the window before its next swap
+			std::lock_guard<std::mutex> lock(m_ggcPresenter->mutex);
+			m_ggcPresenter->resize = true;
+			m_ggcPresenter->resizeWidth = int(_resolution.width);
+			m_ggcPresenter->resizeHeight = int(_resolution.height);
+		}
+		else if (NULL != m_eglWindow)
 		{
 			wl_egl_window_resize(
 				  m_eglWindow
@@ -698,7 +1228,16 @@ WL_EGL_IMPORT
 		if (NULL != m_display)
 		{
 			const bool vsync = !!(_resolution.reset & BGFX_RESET_VSYNC);
-			EGL_CHECK(eglSwapInterval(m_display, vsync ? 1 : 0) );
+			m_ggcSwapInterval = vsync ? 1 : 0;
+			if (m_ggcPresenting)
+			{
+				std::lock_guard<std::mutex> lock(m_ggcPresenter->mutex);
+				m_ggcPresenter->swapInterval = vsync ? 1 : 0;
+			}
+			else
+			{
+				EGL_CHECK(eglSwapInterval(m_display, vsync ? 1 : 0) );
+			}
 		}
 	}
 
@@ -730,7 +1269,7 @@ WL_EGL_IMPORT
 
 		if (NULL == _swapChain)
 		{
-			if (NULL != m_display)
+			if (NULL != m_display && !m_ggcPresenting)
 			{
 				EGL_CHECK(eglSwapBuffers(m_display, m_surface) );
 			}
@@ -751,7 +1290,9 @@ WL_EGL_IMPORT
 			{
 				if (NULL != m_display)
 				{
-					EGL_CHECK(eglMakeCurrent(m_display, m_surface, m_surface, m_context) );
+					// with the present thread the window surface is that thread's
+					const EGLSurface surface = m_ggcPresenting ? EGL_NO_SURFACE : m_surface;
+					EGL_CHECK(eglMakeCurrent(m_display, surface, surface, m_context) );
 				}
 			}
 			else

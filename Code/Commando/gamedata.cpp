@@ -97,6 +97,31 @@
 #include "gamespyadmin.h"
 #include "specialbuilds.h"
 #include "demosupport.h"
+#include "gamefilesystem.h"
+#include <cctype>
+#include <string>
+
+#ifndef FREEDEDICATEDSERVER
+namespace
+{
+
+// ubuntu-touch: true once the game has saved the player's own server settings (they live in the
+// user root); until then they are the installation's.
+bool Server_Config_Saved_By_Player(const char * config_file)
+{
+	SDL_EMFS_Context * context = renegade_osdep::Game_File_Context();
+	if (context == NULL || config_file == NULL) {
+		return true;
+	}
+	std::string path = std::string("data/") + config_file;
+	for (char & c : path) {
+		c = (c == '\\') ? '/' : static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+	}
+	return SDL_EMFS_GetPathInfo(context, SDL_EMFS_ROOT_USER, path.c_str(), NULL);
+}
+
+}
+#endif
 #include "specialbuilds.h"
 
 const int cGameData::MAX_TIME_LIMIT       = 999;
@@ -1071,6 +1096,13 @@ void cGameData::Load_From_Server_Config(LPCSTR config_file)
 	Set_Port(i);
 
 	b = p_ini->Get_Bool(	INI_SECTION_NAME, "IsDedicated",					IsDedicated.Get());
+	// ubuntu-touch: the Steam release ships the dedicated server's settings, so a game hosted from the
+	// menu would leave its host without a player. Until the player has hosted a game (which saves
+	// their own settings) the host plays; the Advanced tab still offers a dedicated server.
+	const bool shipped_settings = !Server_Config_Saved_By_Player(config_file);
+	if (shipped_settings) {
+		b = false;
+	}
 	IsDedicated.Set(b);
 #else ////FREEDEDICATEDSERVER
 	IsDedicated.Set(true);
@@ -1119,6 +1151,11 @@ void cGameData::Load_From_Server_Config(LPCSTR config_file)
 
 	// Read the 8 bit versions of the strings first and use those as defaults.
    p_ini->Get_String(INI_SECTION_NAME, "bGameTitle", "", string8, sizeof(string8));
+#ifndef FREEDEDICATEDSERVER
+	if (shipped_settings && ::strcmp(string8, "Dedicated Renegade Server") == 0) {
+		::strcpy(string8, "Renegade LAN Game");	// ubuntu-touch: see IsDedicated above
+	}
+#endif
 	Set_Game_Title(WideStringClass(string8, true));
 
    p_ini->Get_String(INI_SECTION_NAME, "bMotd", "", string8, sizeof(string8));
@@ -1132,19 +1169,19 @@ void cGameData::Load_From_Server_Config(LPCSTR config_file)
 
 	// Now read the 16 bit versions as overrides.
 	WideStringClass wide_string(Get_Game_Title(), true);
-	p_ini->Get_Wide_String(wide_string, INI_SECTION_NAME, "wGameTitle", reinterpret_cast<const uint16_t *>(wide_string.Peek_Buffer()));
+	p_ini->Get_Wide_String(wide_string, INI_SECTION_NAME, "wGameTitle", wide_string.Peek_Buffer());
 	Set_Game_Title(wide_string);
 
 	wide_string = Get_Password();
-	p_ini->Get_Wide_String(wide_string, INI_SECTION_NAME, "wPassword", reinterpret_cast<const uint16_t *>(wide_string.Peek_Buffer()));
+	p_ini->Get_Wide_String(wide_string, INI_SECTION_NAME, "wPassword", wide_string.Peek_Buffer());
 	Set_Password(wide_string);
 
 	wide_string = Get_Motd();
-	p_ini->Get_Wide_String(wide_string, INI_SECTION_NAME, "wMotd", reinterpret_cast<const uint16_t *>(wide_string.Peek_Buffer()));
+	p_ini->Get_Wide_String(wide_string, INI_SECTION_NAME, "wMotd", wide_string.Peek_Buffer());
 	Set_Motd(wide_string);
 
 	wide_string = Get_Settings_Description();
-	p_ini->Get_Wide_String(wide_string, INI_SECTION_NAME, "wConfigName", reinterpret_cast<const uint16_t *>(wide_string.Peek_Buffer()));
+	p_ini->Get_Wide_String(wide_string, INI_SECTION_NAME, "wConfigName", wide_string.Peek_Buffer());
 	Set_Settings_Description(wide_string);
 
 	for (int j = 0; j < MAX_MAPS; j++) {
@@ -1179,8 +1216,8 @@ void cGameData::Save_To_Server_Config(LPCSTR config_file)
 	//
 	p_ini->Clear(INI_SECTION_NAME);
 	WideStringClass settings_description = Get_Settings_Description();
-	p_ini->Put_Wide_String(	INI_SECTION_NAME, "wConfigName",					reinterpret_cast<const uint16_t *>(settings_description.Peek_Buffer()));
-   p_ini->Put_Wide_String(	INI_SECTION_NAME, "wPassword",					reinterpret_cast<const uint16_t *>(Get_Password()));
+	p_ini->Put_Wide_String(	INI_SECTION_NAME, "wConfigName",					settings_description.Peek_Buffer());
+   p_ini->Put_Wide_String(	INI_SECTION_NAME, "wPassword",					Get_Password());
 	p_ini->Put_String(		INI_SECTION_NAME, "MapName",						Get_Map_Name());
 	p_ini->Put_String(		INI_SECTION_NAME, "ModName",						Get_Mod_Name());
    p_ini->Put_Int(			INI_SECTION_NAME, "TimeLimitMinutes",			Get_Time_Limit_Minutes());
@@ -1199,8 +1236,8 @@ void cGameData::Save_To_Server_Config(LPCSTR config_file)
 	p_ini->Put_Bool(			INI_SECTION_NAME, "SpawnWeapons",				SpawnWeapons.Get());
 	//p_ini->Put_Bool(			INI_SECTION_NAME, "IsClientTrusted",			IsClientTrusted.Get());
 	p_ini->Put_Bool(			INI_SECTION_NAME, "UseLagReduction",			IsClientTrusted.Get());
-	p_ini->Put_Wide_String(	INI_SECTION_NAME, "wGameTitle",					reinterpret_cast<const uint16_t *>(Get_Game_Title()));
-	p_ini->Put_Wide_String(	INI_SECTION_NAME, "wMOTD",							reinterpret_cast<const uint16_t *>(Get_Motd()));
+	p_ini->Put_Wide_String(	INI_SECTION_NAME, "wGameTitle",					Get_Game_Title());
+	p_ini->Put_Wide_String(	INI_SECTION_NAME, "wMOTD",							Get_Motd());
 #if (0)
 	// Save out 8 bit string versions too.
 	StringClass string8(256, true);

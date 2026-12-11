@@ -467,6 +467,15 @@ void
 TabCtrlClass::Update_Client_Rect (void)
 {
 	//
+	//	ubuntu-touch: the scale follows the screen resolution, which can change while the dialog is
+	// open (the phone's render resolution, Options -> Touch & Display). Taken only once, when the
+	// control was made, it left the pages and the tab bar with their old offsets after a change (EVA's
+	// pages shifted left and stretched on a bigger resolution). The layout calls this for every change.
+	//
+	ScaleX = StyleMgrClass::Get_X_Scale ();
+	ScaleY = StyleMgrClass::Get_Y_Scale ();
+
+	//
 	//	Set the client area
 	//
 	ClientRect = Rect;

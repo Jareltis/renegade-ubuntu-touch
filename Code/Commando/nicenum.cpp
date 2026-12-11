@@ -190,6 +190,29 @@ cNicEnum::Init
 
 	WWASSERT(NumNics == NumGSNics);
 
+#if !defined(_WIN32)
+	//
+	// ubuntu-touch: the LAN list above puts 10.x first, which on a phone is usually the mobile data
+	// connection, not the home network. The default route's interface (Wi-Fi when it is connected)
+	// goes first instead; Enumerate_Nics found it first.
+	//
+	if (num_addresses > 0 && NumNics > 1) {
+		uint32_t first_found[1];
+		if (cNetUtil::Get_Local_Ipv4_Addresses(first_found, 1) == 1) {
+			for (index = 1; index < NumNics; index++) {
+				if (NicList[index] == first_found[0]) {
+					const uint32_t moved = NicList[index];
+					for (uint16_t back = index; back > 0; back--) {
+						NicList[back] = NicList[back - 1];
+					}
+					NicList[0] = moved;
+					break;
+				}
+			}
+		}
+	}
+#endif
+
 	//
 	// Initialize or update PreferredLanNic if required.
 	//
@@ -264,6 +287,22 @@ cNicEnum::Enumerate_Nics
 	WWASSERT(max_nics > 0);
 
 	WWDEBUG_SAY(("cNicEnum::Enumerate_Nics\n"));
+
+#if !defined(_WIN32)
+	//
+	// ubuntu-touch: the interfaces themselves (the hostname resolves to 127.0.1.1 on Linux), the
+	// default route's interface first.
+	//
+	{
+		const uint32_t num_found = static_cast<uint32_t>(cNetUtil::Get_Local_Ipv4_Addresses(addresses, static_cast<int>(max_nics)));
+		for (uint32_t index = 0; index < num_found; index++) {
+			WWDEBUG_SAY(("  NIC: %s\n", cNetUtil::Address_To_String(addresses[index])));
+		}
+		if (num_found > 0) {
+			return num_found;
+		}
+	}
+#endif
 
 	//
 	// Get the local hostname

@@ -556,11 +556,17 @@ void WW3D::Insert_Sorted_Triangles(unsigned short start_index, unsigned short po
 	SortingRendererClass::Insert_Triangles(start_index, polygon_count, min_vertex_index, vertex_count);
 }
 
+void Dynamic_Draw_Profile_Note(void *caller, unsigned vertex_count);	// bgfxdynamicbuffer.cpp
+
 bool WW3D::Submit_Fixed_Function_Draw(const FixedFunctionSubmitDesc &submission)
 {
 #if RENEGADE_WITH_BGFX_RENDERER
 	if (submission.VertexBuffer == NULL || submission.IndexBuffer == NULL) {
 		return false;
+	}
+	// ubuntu-touch: GGC_DRAW_PROFILE=1 counts the draws whose vertices are copied every frame, by caller
+	if (submission.VertexBuffer->Type() != BUFFER_TYPE_RENDER) {
+		Dynamic_Draw_Profile_Note(__builtin_return_address(0), submission.VertexCount);
 	}
 
 	SubmitLightDesc fallback_lights[MAX_SUBMIT_LIGHTS];

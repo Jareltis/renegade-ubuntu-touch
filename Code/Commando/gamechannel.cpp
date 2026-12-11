@@ -27,7 +27,7 @@
 #include "gamedata.h"
 #include "gamechannel.h"
 #include "wwdebug.h"
-#include <WWOnline\WOLChannel.h>
+#include "wolchannel_lan.h"
 
 //-----------------------------------------------------------------------------
 cGameChannel::cGameChannel(cGameData * p_game_data, const RefPtr<WWOnline::ChannelData>& channel)
@@ -45,5 +45,9 @@ cGameChannel::~cGameChannel(void)
 
 WOL::Channel* cGameChannel::Get_Wol_Channel(void)
 {
+#if RENEGADE_WITH_LEGACY_WOL
 	return &WolChannel->GetData();
+#else
+	return NULL;	// ubuntu-touch: no Westwood Online, see wolchannel_lan.h
+#endif
 }

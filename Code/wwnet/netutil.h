@@ -90,6 +90,13 @@ class cNetUtil
 
 		static const char *Winsock_Error_Text(int error_code);
 
+		//
+		// ubuntu-touch: this machine's IPv4 addresses (network byte order), the interface of the default
+		// route first, no loopback. On Linux gethostbyname(hostname) only gives 127.0.1.1, so the LAN
+		// code would host on (and offer) an address nobody else can reach.
+		//
+		static int		Get_Local_Ipv4_Addresses(uint32_t addresses[], int max_addresses);
+
    private:
 		static int		Get_Local_Tcpip_Addresses(SOCKADDR_IN ip_address[], uint16_t max_addresses);
 

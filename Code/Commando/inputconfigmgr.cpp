@@ -507,38 +507,42 @@ InputConfigMgrClass::Save (void)
 void
 InputConfigMgrClass::Load (void)
 {
+	//
+	// ubuntu-touch: on a first run there is no CONFIG.DAT yet, and this port's file factory then
+	// hands out no file at all (the original's gave one that failed to open). Returning early here
+	// left the configuration list empty, so not even the default key bindings got loaded: no key
+	// worked in the game. Go on to the default configuration instead.
+	//
 	FileClass *file = _TheFileFactory->Get_File (CFG_DICTIONARY_FILENAME);
-	WWASSERT (file != NULL);
-	if (file == NULL) {
-		return ;
-	}
+	if (file != NULL) {
 
-	//
-	//	Open the file for reading
-	//
-	file->Open (FileClass::READ);
-	ChunkLoadClass cload(file);
+		//
+		//	Open the file for reading
+		//
+		file->Open (FileClass::READ);
+		ChunkLoadClass cload(file);
 
-	//
-	//	Read all the chunks stored in this file
-	//
-	while (cload.Open_Chunk ()) {
-		switch(cload.Cur_Chunk_ID ()) {
+		//
+		//	Read all the chunks stored in this file
+		//
+		while (cload.Open_Chunk ()) {
+			switch(cload.Cur_Chunk_ID ()) {
 
-			case CHUNKID_CONFIG_LIST:
-				Load_Config_List (cload);
-				break;
+				case CHUNKID_CONFIG_LIST:
+					Load_Config_List (cload);
+					break;
 
-			case CHUNKID_VARIABLES:
-				Load_Variables (cload);
-				break;
+				case CHUNKID_VARIABLES:
+					Load_Variables (cload);
+					break;
 
-			default:
-				Debug_Say (("Unrecognized InputConfigMgrClass Chunk ID\n"));
-				break;
+				default:
+					Debug_Say (("Unrecognized InputConfigMgrClass Chunk ID\n"));
+					break;
+			}
+
+			cload.Close_Chunk ();
 		}
-
-		cload.Close_Chunk ();
 	}
 
 	//
@@ -558,8 +562,10 @@ InputConfigMgrClass::Load (void)
 	//
 	//	Close the file
 	//
-	file->Close ();
-	_TheFileFactory->Return_File (file);
+	if (file != NULL) {
+		file->Close ();
+		_TheFileFactory->Return_File (file);
+	}
 	return ;
 }
 

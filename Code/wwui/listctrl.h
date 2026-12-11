@@ -203,6 +203,7 @@ protected:
 
 	void				Create_Control_Renderer (void);
 	void				Create_Text_Renderers (void);
+	void				Use_Current_Fonts (void);	// ubuntu-touch: see listctrl.cpp
 	int				Entry_From_Pos (const Vector2 &mouse_pos);
 	int				Col_From_Pos (const Vector2 &mouse_pos);
 	void				Get_Entry_Rect (int index, RectClass &rect);

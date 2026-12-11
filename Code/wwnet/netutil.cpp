@@ -39,6 +39,125 @@
 #include "systimer.h"
 #include "fromaddress.h"
 
+#if !defined(_WIN32)
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <netinet/in.h>
+#include <cstdlib>
+#include <cstring>
+#endif
+
+//
+// ubuntu-touch: this machine's addresses, and LAN peers for WSL (see Broadcast below).
+//
+namespace
+{
+#if !defined(_WIN32)
+	// Name of the interface the default route goes through (/proc/net/route), or "".
+	void Default_Route_Interface(char *name, size_t size)
+	{
+		name[0] = '\0';
+		FILE *routes = ::fopen("/proc/net/route", "r");
+		if (routes == NULL) {
+			return;
+		}
+		char line[256];
+		long best_metric = -1;
+		while (::fgets(line, sizeof(line), routes) != NULL) {
+			char iface[64] = { 0 };
+			unsigned long destination = 1;
+			unsigned long mask = 1;
+			unsigned int flags = 0;
+			long metric = 0;
+			// Iface Destination Gateway Flags RefCnt Use Metric Mask ...; the lowest metric wins (a PC
+			// with a VPN has two default routes)
+			if (::sscanf(line, "%63s %lx %*x %x %*d %*d %ld %lx", iface, &destination, &flags, &metric, &mask) == 5
+				&& destination == 0 && mask == 0 && (flags & 0x1) != 0
+				&& (best_metric < 0 || metric < best_metric)) {
+				best_metric = metric;
+				::strncpy(name, iface, size - 1);
+				name[size - 1] = '\0';
+			}
+		}
+		::fclose(routes);
+	}
+#endif
+
+	// A WSL distribution with mirrored networking receives the home network's broadcasts but its own
+	// never leave the PC: there the LAN lobby also sends each broadcast to the peers it has heard from.
+	// GGC_LAN_UNICAST=1/0 forces it on or off.
+	bool Lan_Unicast_Wanted(void)
+	{
+		static int wanted = -1;
+		if (wanted < 0) {
+			wanted = 0;
+#if !defined(_WIN32)
+			const char *value = ::getenv("GGC_LAN_UNICAST");
+			if (value != NULL && value[0] != '\0') {
+				wanted = (::atoi(value) != 0) ? 1 : 0;
+			} else {
+				FILE *version = ::fopen("/proc/version", "r");
+				if (version != NULL) {
+					char text[512] = { 0 };
+					::fgets(text, sizeof(text), version);
+					::fclose(version);
+					wanted = (::strstr(text, "microsoft") != NULL || ::strstr(text, "Microsoft") != NULL) ? 1 : 0;
+				}
+			}
+			if (wanted) {
+				WWDEBUG_SAY(("cNetUtil: LAN broadcasts also go to known peers directly (WSL)\n"));
+			}
+#endif
+		}
+		return wanted != 0;
+	}
+
+	struct LanPeer
+	{
+		uint32_t Address;		// network byte order
+		uint32_t LastHeardMs;
+	};
+	const int MAX_LAN_PEERS = 16;
+	const uint32_t LAN_PEER_TIMEOUT_MS = 30000;
+	LanPeer LanPeers[MAX_LAN_PEERS];
+	int LanPeerCount = 0;
+
+	bool Is_Own_Address(uint32_t address)
+	{
+		uint32_t own[16];
+		const int count = cNetUtil::Get_Local_Ipv4_Addresses(own, 16);
+		for (int i = 0; i < count; i++) {
+			if (own[i] == address) {
+				return true;
+			}
+		}
+		return (::ntohl(address) >> 24) == 127;
+	}
+
+	void Note_Lan_Peer(uint32_t address)
+	{
+		if (!Lan_Unicast_Wanted() || address == 0 || address == INADDR_BROADCAST) {
+			return;
+		}
+		const uint32_t now = TIMEGETTIME();
+		for (int i = 0; i < LanPeerCount; i++) {
+			if (LanPeers[i].Address == address) {
+				LanPeers[i].LastHeardMs = now;
+				return;
+			}
+		}
+		if (Is_Own_Address(address)) {
+			return;
+		}
+		if (LanPeerCount < MAX_LAN_PEERS) {
+			LanPeers[LanPeerCount].Address = address;
+			LanPeers[LanPeerCount].LastHeardMs = now;
+			LanPeerCount++;
+			WWDEBUG_SAY(("cNetUtil: LAN peer %s\n", cNetUtil::Address_To_String(address)));
+		}
+	}
+}
+
 //
 // class statics
 //
@@ -226,9 +345,73 @@ bool cNetUtil::Would_Block(LPCSTR sFile, unsigned uLine, int ret_code)
 //
 // Returns up to max_addresses adapter addresses for the local host
 //
+int cNetUtil::Get_Local_Ipv4_Addresses(uint32_t addresses[], int max_addresses)
+{
+	int count = 0;
+#if !defined(_WIN32)
+	char default_iface[64];
+	Default_Route_Interface(default_iface, sizeof(default_iface));
+	struct ifaddrs *list = NULL;
+	if (::getifaddrs(&list) != 0) {
+		return 0;
+	}
+	// Two passes: the default route's interface, then the others.
+	for (int pass = 0; pass < 2; pass++) {
+		for (struct ifaddrs *entry = list; entry != NULL && count < max_addresses; entry = entry->ifa_next) {
+			if (entry->ifa_addr == NULL || entry->ifa_addr->sa_family != AF_INET) {
+				continue;
+			}
+			if ((entry->ifa_flags & IFF_UP) == 0 || (entry->ifa_flags & IFF_LOOPBACK) != 0) {
+				continue;
+			}
+			const bool is_default = default_iface[0] != '\0' && entry->ifa_name != NULL
+				&& ::strcmp(entry->ifa_name, default_iface) == 0;
+			if ((pass == 0) != is_default) {
+				continue;
+			}
+			const uint32_t address = ((const struct sockaddr_in *)entry->ifa_addr)->sin_addr.s_addr;
+			bool known = false;
+			for (int i = 0; i < count; i++) {
+				known = known || (addresses[i] == address);
+			}
+			if (!known && address != 0) {
+				addresses[count++] = address;
+			}
+		}
+	}
+	::freeifaddrs(list);
+#else
+	SOCKADDR_IN found[16];
+	const int num = Get_Local_Tcpip_Addresses(found, 16);
+	for (int i = 0; i < num && count < max_addresses; i++) {
+		if ((::ntohl(found[i].sin_addr.s_addr) >> 24) != 127) {
+			addresses[count++] = found[i].sin_addr.s_addr;
+		}
+	}
+#endif
+	return count;
+}
+
 int cNetUtil::Get_Local_Tcpip_Addresses(SOCKADDR_IN ip_address[], uint16_t max_addresses)
 {
 	WWDEBUG_SAY(("cNetUtil::Get_Local_Tcpip_Addresses:\n"));
+
+#if !defined(_WIN32)
+	// ubuntu-touch: the interfaces themselves; the hostname resolves to 127.0.1.1 on Linux.
+	{
+		uint32_t addresses[32];
+		const int num = Get_Local_Ipv4_Addresses(addresses, (max_addresses < 32) ? max_addresses : 32);
+		for (int i = 0; i < num; i++) {
+			ZeroMemory(&ip_address[i], sizeof(SOCKADDR_IN));
+			ip_address[i].sin_family = AF_INET;
+			ip_address[i].sin_addr.s_addr = addresses[i];
+			WWDEBUG_SAY(("  Address: %s\n", Address_To_String(addresses[i])));
+		}
+		if (num > 0) {
+			return num;
+		}
+	}
+#endif
 
 	//
 	// Get the local hostname
@@ -583,6 +766,24 @@ void cNetUtil::Broadcast(SOCKET & sock, uint16_t port, cPacket & packet)
    //   0, &broadcast_address, sizeof(SOCKADDR_IN)));
 	bytes_sent = sendto(sock, packet.Get_Data(), packet.Get_Compressed_Size_Bytes(),
       0, (LPSOCKADDR) &broadcast_address, sizeof(SOCKADDR_IN));
+
+	//
+	// ubuntu-touch: and directly to the peers heard from, where broadcasts do not get out (WSL).
+	//
+	if (Lan_Unicast_Wanted()) {
+		const uint32_t now = TIMEGETTIME();
+		for (int i = 0; i < LanPeerCount; ) {
+			if (now - LanPeers[i].LastHeardMs > LAN_PEER_TIMEOUT_MS) {
+				LanPeers[i] = LanPeers[--LanPeerCount];
+				continue;
+			}
+			SOCKADDR_IN peer_address = broadcast_address;
+			peer_address.sin_addr.s_addr = LanPeers[i].Address;
+			sendto(sock, packet.Get_Data(), packet.Get_Compressed_Size_Bytes(),
+				0, (LPSOCKADDR) &peer_address, sizeof(SOCKADDR_IN));
+			i++;
+		}
+	}
 #pragma message("(TSS) WSAENOBUFS")
    //WWDEBUG_SAY(("Sent broadcast, length = %d bytes\n", bytes_sent));
 }
@@ -666,6 +867,8 @@ void cNetUtil::Lan_Servicing(SOCKET & sock, LanPacketHandlerCallback p_callback)
 
 			//packet.Set_Received_Length(retcode);
 			packet.Set_Bit_Length(retcode * 8);
+			// ubuntu-touch: remember who is out there (see Broadcast)
+			Note_Lan_Peer(packet.Get_From_Address_Wrapper()->FromAddress.sin_addr.s_addr);
 			(*p_callback)(packet);
 		}
 	} while (retcode != SOCKET_ERROR); // this will indicate no more data

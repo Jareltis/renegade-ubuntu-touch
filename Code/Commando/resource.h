@@ -143,6 +143,8 @@
 #define IDD_MENU_SPLASH1                255
 #define IDD_MENU_SPLASH2                256
 #define IDD_MULTIPLAY_CONNECTION_REFUSED 257
+// ubuntu-touch: Options -> Touch Controls (dlgtouchoptions.cpp)
+#define IDD_MENU_TOUCH_OPTIONS          259
 #define IDC_QUIT                        1000
 #define IDC_DRIVER_LIST                 1001
 #define IDC_STEREO_CHECK                1002
@@ -854,6 +856,22 @@
 #define IDC_IMAGE_CTRL                  1657
 #define IDC_REFUSAL_TEXT                1658
 #define IDC_BUY_RENEGADE                1659
+// ubuntu-touch: Options -> Touch Controls (dlgtouchoptions.cpp)
+#define IDC_MENU_TOUCH_BUTTON           1660
+#define IDC_TOUCH_LOOK_SPEED_SLIDER     1661
+#define IDC_TOUCH_BUTTON_SIZE_SLIDER    1662
+#define IDC_TOUCH_OPACITY_SLIDER        1663
+#define IDC_TOUCH_LEFT_HANDED_CHECK     1664
+#define IDC_TOUCH_DEFAULTS_BUTTON       1665
+#define IDC_TOUCH_TEXT_SIZE_SLIDER      1666
+#define IDC_TOUCH_TEXT_SIZE_VALUE       1667
+#define IDC_TOUCH_RENDER_SCALE_SLIDER   1668
+#define IDC_TOUCH_RENDER_SCALE_VALUE    1669
+#define IDC_TOUCH_FRAME_RATE_SLIDER     1670
+#define IDC_TOUCH_FRAME_RATE_VALUE      1671
+#define IDC_TOUCH_GPU_MODE_SLIDER       1672
+#define IDC_TOUCH_GPU_MODE_VALUE        1673
+#define IDC_TOUCH_GPU_STATUS            1674
 #define IDC_VISIT_WEB_BUTTON            11037
 #define IDC_EXIT_BUTTON                 11038
 #define IDM_TOGGLE_FULLSCREEN           40001
@@ -862,9 +880,9 @@
 // 
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
-#define _APS_NEXT_RESOURCE_VALUE        259
+#define _APS_NEXT_RESOURCE_VALUE        260
 #define _APS_NEXT_COMMAND_VALUE         40002
-#define _APS_NEXT_CONTROL_VALUE         1660
+#define _APS_NEXT_CONTROL_VALUE         1675
 #define _APS_NEXT_SYMED_VALUE           101
 #endif
 #endif

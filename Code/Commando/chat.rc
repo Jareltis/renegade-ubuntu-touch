@@ -79,10 +79,56 @@ BEGIN
                     21,BS_LEFT | BS_FLAT
     PUSHBUTTON      "IDS_MENU_TEXT051",IDC_MENU_MULTIPLAY_OPTS_BUTTON,149,
                     180,132,21,BS_LEFT | BS_FLAT
+    PUSHBUTTON      "Touch & Display",IDC_MENU_TOUCH_BUTTON,149,211,132,21,
+                    BS_LEFT | BS_FLAT
     CONTROL         "IDS_MENU_TEXT052",IDC_MENU_BACK_BUTTON,"Button",
                     BS_OWNERDRAW | BS_CENTER | BS_FLAT | WS_GROUP | 
                     WS_TABSTOP,8,274,61,19
     LTEXT           "%tIDS_MENU_TEXT053",IDC_STATIC,116,13,168,24
+END
+
+IDD_MENU_TOUCH_OPTIONS DIALOG DISCARDABLE  0, 0, 400, 300
+STYLE DS_MODALFRAME | WS_POPUP
+FONT 8, "MS Sans Serif"
+BEGIN
+    LTEXT           "%tTouch & Display",IDC_STATIC,90,13,220,24
+    LTEXT           "Look speed",IDC_STATIC,40,46,110,16
+    CONTROL         "",IDC_TOUCH_LOOK_SPEED_SLIDER,"msctls_trackbar32",
+                    TBS_BOTH | TBS_NOTICKS | WS_TABSTOP,155,46,170,16
+    LTEXT           "Button size",IDC_STATIC,40,69,110,16
+    CONTROL         "",IDC_TOUCH_BUTTON_SIZE_SLIDER,"msctls_trackbar32",
+                    TBS_BOTH | TBS_NOTICKS | WS_TABSTOP,155,69,170,16
+    LTEXT           "Button opacity",IDC_STATIC,40,92,110,16
+    CONTROL         "",IDC_TOUCH_OPACITY_SLIDER,"msctls_trackbar32",
+                    TBS_BOTH | TBS_NOTICKS | WS_TABSTOP,155,92,170,16
+    CONTROL         "Left-handed: stick on the right, buttons on the left",
+                    IDC_TOUCH_LEFT_HANDED_CHECK,"Button",BS_AUTOCHECKBOX |
+                    WS_TABSTOP,40,115,300,14
+    LTEXT           "Text size",IDC_STATIC,40,138,110,16
+    CONTROL         "",IDC_TOUCH_TEXT_SIZE_SLIDER,"msctls_trackbar32",
+                    TBS_BOTH | TBS_NOTICKS | WS_TABSTOP,155,138,170,16
+    LTEXT           "",IDC_TOUCH_TEXT_SIZE_VALUE,334,138,62,16
+    LTEXT           "Render resolution",IDC_STATIC,40,161,110,16
+    CONTROL         "",IDC_TOUCH_RENDER_SCALE_SLIDER,"msctls_trackbar32",
+                    TBS_BOTH | TBS_NOTICKS | WS_TABSTOP,155,161,170,16
+    LTEXT           "",IDC_TOUCH_RENDER_SCALE_VALUE,334,161,62,16
+    LTEXT           "Frame rate limit",IDC_STATIC,40,184,110,16
+    CONTROL         "",IDC_TOUCH_FRAME_RATE_SLIDER,"msctls_trackbar32",
+                    TBS_BOTH | TBS_NOTICKS | WS_TABSTOP,155,184,170,16
+    LTEXT           "",IDC_TOUCH_FRAME_RATE_VALUE,334,184,62,16
+    LTEXT           "GPU clock",IDC_STATIC,40,207,110,16
+    CONTROL         "",IDC_TOUCH_GPU_MODE_SLIDER,"msctls_trackbar32",
+                    TBS_BOTH | TBS_NOTICKS | WS_TABSTOP,155,207,170,16
+    LTEXT           "",IDC_TOUCH_GPU_MODE_VALUE,334,207,62,16
+    LTEXT           "",IDC_TOUCH_GPU_STATUS,40,230,356,16
+    LTEXT           "The mouse sensitivity in Controls also changes the look speed.",
+                    IDC_STATIC,40,251,330,16
+    CONTROL         "Defaults",IDC_TOUCH_DEFAULTS_BUTTON,"Button",
+                    BS_OWNERDRAW | BS_CENTER | BS_FLAT | WS_TABSTOP,331,274,
+                    61,19
+    CONTROL         "IDS_MENU_TEXT052",IDC_MENU_BACK_BUTTON,"Button",
+                    BS_OWNERDRAW | BS_CENTER | BS_FLAT | WS_GROUP |
+                    WS_TABSTOP,8,274,61,19
 END
 
 IDD_QUIT_TO_DESKTOP DIALOG DISCARDABLE  0, 0, 211, 69

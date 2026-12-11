@@ -12,6 +12,8 @@
 #include "translatedb.h"
 #include "useroptions.h"
 #include "WWAudio.h"
+#include "dlgtouchoptions.h"
+#include "touchcontrols.h"
 
 ClientQuitVerificationDialogClass *ClientQuitVerificationDialogClass::_TheInstance = nullptr;
 
@@ -165,7 +167,24 @@ ClientOptionsMenuClass::ClientOptionsMenuClass() :
 
 void ClientOptionsMenuClass::On_Init_Dialog()
 {
+	// ubuntu-touch: the settings of the on-screen controls, only where there are such controls
+	if (!TouchControls::Is_Enabled()) {
+		DialogControlClass *touch_button = Get_Dlg_Item(IDC_MENU_TOUCH_BUTTON);
+		if (touch_button != nullptr) {
+			touch_button->Show(false);
+			touch_button->Enable(false);
+		}
+	}
 	MenuDialogClass::On_Init_Dialog();
+}
+
+void ClientOptionsMenuClass::On_Command(int ctrl_id, int message_id, uint32_t param)
+{
+	if (ctrl_id == IDC_MENU_TOUCH_BUTTON) {
+		START_DIALOG(TouchOptionsMenuClass);
+		return;
+	}
+	MenuDialogClass::On_Command(ctrl_id, message_id, param);
 }
 
 ClientInternetMenuDialogClass::ClientInternetMenuDialogClass() :

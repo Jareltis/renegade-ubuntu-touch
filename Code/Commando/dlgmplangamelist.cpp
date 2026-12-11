@@ -52,17 +52,21 @@
 #include "dialogcontrol.h"
 #include "specialbuilds.h"
 #include "editctrl.h"
-#include "dlgpasswordprompt.h"
+#include "DlgPasswordPrompt.h"
 #include "registry.h"
 #include "_globals.h"
 #include "dlgmplanhostoptions.h"
 
 bool MPLanGameListMenuClass::UpdateNickname = false;
 
+#ifndef VK_F5
+#define VK_F5 0x74
+#endif
+
 ////////////////////////////////////////////////////////////////
 //	Local constants
 ////////////////////////////////////////////////////////////////
-static enum
+enum
 {
 	COL_ICON				= 0,
 	COL_HOST_NAME,

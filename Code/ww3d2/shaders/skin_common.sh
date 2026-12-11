@@ -1,4 +1,16 @@
+// ubuntu-touch: highp. A sampler is lowp by default in GLSL ES, and the shader compiler carried that into
+// everything made from the palette: the bone rows (with world-space translations of hundreds of units),
+// the skinned position and normal, the world position and the generated texture coordinates. A desktop
+// GPU computes lowp in 32 bits anyway; a phone's (Mali) in 16 bits, which keep 11 significant bits: at
+// the start of the first mission (the player at x = -162) every skinned vertex snapped to a grid of 0.125
+// units, at 256-512 units from the map's origin to 0.25, farther to 0.5 and 1. Fingers, faces, mouths and
+// limbs of every character out of place, the worse the farther from the origin, and twitching as they
+// moved.
+#if BGFX_SHADER_LANGUAGE_ESSL
+uniform highp sampler2D s_skinPalette;
+#else
 SAMPLER2D(s_skinPalette, 3);
+#endif
 uniform vec4 u_skinPaletteInfo;
 
 vec4 FetchSkinPaletteTexel(float texelOffset)

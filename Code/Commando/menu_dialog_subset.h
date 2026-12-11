@@ -48,6 +48,7 @@ public:
 	ClientOptionsMenuClass();
 
 	void On_Init_Dialog() override;
+	void On_Command(int ctrl_id, int message_id, uint32_t param) override;
 };
 
 class ClientInternetMenuDialogClass : public MenuDialogClass

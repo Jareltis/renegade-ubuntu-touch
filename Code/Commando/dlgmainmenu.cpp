@@ -36,6 +36,10 @@
 
 
 #include "dlgmainmenu.h"
+#include "dlgmplangamelist.h"
+#include "nicenum.h"
+#include "DlgMessageBox.h"
+#include "translatedb.h"
 #include "renegade_build_config.h"
 #include "assetmgr.h"
 #include "rendobj.h"
@@ -415,7 +419,16 @@ MainMenuDialogClass::On_Command (int ctrl_id, int message_id, uint32_t param)
 
 		case IDC_MENU_MP_LAN_GAME_BUTTON:
 			cGameSpyAdmin::Reset();
-			START_DIALOG (ClientLanMenuDialogClass);
+			// ubuntu-touch: the real LAN lobby (hosting and joining) as in the original, not the fork's
+			// view-only subset: start the LAN interface, then show its game list.
+			if (cNicEnum::Get_Num_Nics() > 0) {
+				GameInitMgrClass::Initialize_LAN ();
+				START_DIALOG (MPLanGameListMenuClass);
+			} else {
+				DlgMsgBox::DoDialog(
+					TRANSLATE(IDS_MP_UNABLE_INITIALIZE_LAN),
+					TRANSLATE(IDS_MP_NO_LAN_IP_ADDRESSES_FOUND));
+			}
 			allow_default = false;
 			break;
 

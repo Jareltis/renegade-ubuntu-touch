@@ -68,3 +68,6 @@ asset_report.txt
 sysinfo.txt
 _asserts.txt
 history.txt
+
+# ubuntu-touch: the port's build scripts (the rules above hide every folder called build)
+!/ubuntu-touch/build/

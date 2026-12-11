@@ -23,7 +23,7 @@ void main()
         tex0 = texture2D(s_texColor0, v_texcoord0);
     }
     if (u_meshFragConfig2.x > 0.5) {
-        vec2 stage1_uv = ResolveBumpTexcoord(stage0_op, v_texcoord1, tex0, u_meshBumpEnvMat);
+        GGC_HIGHP vec2 stage1_uv = ResolveBumpTexcoord(stage0_op, v_texcoord1, tex0, u_meshBumpEnvMat);
         tex1 = texture2D(s_texColor1, stage1_uv);
     }
 

@@ -44,18 +44,26 @@ renegade_bgfx_compile_shaders(
 # Mesh shader variants (2 vertex + 1 fragment, unified per-pixel lighting).
 # Rigid (non-skinned) meshes have up to 8 UV sets as vec2 texcoords.
 # Skinned meshes reserve texcoord2 for the bone index (one float).
+# ubuntu-touch: the *_lite shaders are the light programs (lighting per vertex, no shadow receiving).
 set(WW3D2_NEW_MESH_RIGID_VS_LIST
     "${WW3D2_SHADER_INCLUDE_DIR}/vs_mesh.sc"
     "${WW3D2_SHADER_INCLUDE_DIR}/vs_mesh_texgen.sc"
+    "${WW3D2_SHADER_INCLUDE_DIR}/vs_mesh_lite.sc"
+    "${WW3D2_SHADER_INCLUDE_DIR}/vs_mesh_texgen_lite.sc"
 )
 
 set(WW3D2_NEW_MESH_SKIN_VS_LIST
     "${WW3D2_SHADER_INCLUDE_DIR}/vs_mesh_skin.sc"
     "${WW3D2_SHADER_INCLUDE_DIR}/vs_mesh_texgen_skin.sc"
+    "${WW3D2_SHADER_INCLUDE_DIR}/vs_mesh_skin_lite.sc"
+    "${WW3D2_SHADER_INCLUDE_DIR}/vs_mesh_texgen_skin_lite.sc"
 )
 
 set(WW3D2_NEW_MESH_FS_LIST
     "${WW3D2_SHADER_INCLUDE_DIR}/fs_mesh.sc"
+    "${WW3D2_SHADER_INCLUDE_DIR}/fs_mesh_opaque.sc"
+    "${WW3D2_SHADER_INCLUDE_DIR}/fs_mesh_lite.sc"
+    "${WW3D2_SHADER_INCLUDE_DIR}/fs_mesh_lite_opaque.sc"
 )
 
 renegade_bgfx_compile_shaders(

@@ -56,10 +56,28 @@
 #include "specialbuilds.h"
 #include "dlgmpslaveservers.h"
 #include "wolgmode.h"
-#include "wolloginprofile.h"
+#if RENEGADE_WITH_LEGACY_WOL
+#include "WOLLoginProfile.h"
+#endif
+// ubuntu-touch: the server settings save/load and slave server dialogs belong to dedicated
+// servers and are not built into this client (their buttons are disabled below).
+#define RENEGADE_WITH_SERVER_CONFIG_DIALOGS 0
+#include "DlgMessageBox.h"
+#if RENEGADE_WITH_SERVER_CONFIG_DIALOGS
 #include "dlgserversaveload.h"
+#endif
 #include "modpackagemgr.h"
 #include "modpackage.h"
+
+// ubuntu-touch: the mod package combobox keeps the package's index + 1 (0 = none); the original kept
+// the package's address in the 32-bit item data, which cannot hold a 64-bit pointer.
+static const ModPackageClass *Mod_Package_From_Item_Data (uint32_t data)
+{
+	if (data == 0 || static_cast<int>(data) > ModPackageMgrClass::Get_Package_Count ()) {
+		return NULL;
+	}
+	return ModPackageMgrClass::Get_Package (static_cast<int>(data) - 1);
+}
 
 #include "gamespyadmin.h"
 #include "specialbuilds.h"
@@ -99,6 +117,12 @@ MPLanHostOptionsMenuClass::On_Init_Dialog (void)
 #ifdef BETACLIENT
 	Get_Dlg_Item(IDC_MENU_MP_LAN_START_BUTTON)->Enable(false);
 #endif // BETACLIENT
+
+#if !RENEGADE_WITH_SERVER_CONFIG_DIALOGS
+	if (Get_Dlg_Item(IDC_SAVELOAD_BUTTON) != NULL) {
+		Get_Dlg_Item(IDC_SAVELOAD_BUTTON)->Enable(false);
+	}
+#endif
 
 	WWASSERT(PTheGameData != NULL);
 	WWASSERT(The_Game ()->Is_Cnc());
@@ -222,6 +246,7 @@ MPLanHostOptionsMenuClass::On_Command (int ctrl_id, int message_id, uint32_t par
 
 							SlaveMaster.Startup_Slaves();
 
+#if RENEGADE_WITH_LEGACY_WOL
 							GameModeClass* gameMode = GameModeManager::Find("WOL");
 
 							if (gameMode && gameMode->Is_Active()) {
@@ -232,6 +257,10 @@ MPLanHostOptionsMenuClass::On_Command (int ctrl_id, int message_id, uint32_t par
 							} else {
 								Start_Game(The_Game());
 							}
+#else
+							// ubuntu-touch: no Westwood Online, a game is always hosted on the LAN
+							Start_Game(The_Game());
+#endif
 						} else {
 							WideStringClass errorMsg(0, true);
 							errorMsg.Format(L"%s\n\n%s", TRANSLATE(IDS_MENU_TEXT330), (const WCHAR*)outMsg);
@@ -250,9 +279,11 @@ MPLanHostOptionsMenuClass::On_Command (int ctrl_id, int message_id, uint32_t par
 				//	Save the changes on each tab of the control back to the game data.
 				//
 				if (tab_ctrl->Apply_Changes_On_Tabs()) {
+#if RENEGADE_WITH_SERVER_CONFIG_DIALOGS
 					End_Dialog();
 					ServerSaveLoadMenuClass::Set_From_Slave_Config(false);
 					START_DIALOG(ServerSaveLoadMenuClass);
+#endif
 				}
 			}
 			break;
@@ -266,6 +297,10 @@ MPLanHostOptionsMenuClass::On_Command (int ctrl_id, int message_id, uint32_t par
 
 void MPLanHostOptionsMenuClass::ReceiveSignal(WolGameModeClass& gameMode)
 {
+#if !RENEGADE_WITH_LEGACY_WOL
+	(void)gameMode;	// ubuntu-touch: only Westwood Online signals this
+}
+#else
 	if (gameMode.Channel_Create_OK()) {
 		mStartTheGame = true;
 		mClanID = 0;
@@ -284,6 +319,7 @@ void MPLanHostOptionsMenuClass::ReceiveSignal(WolGameModeClass& gameMode)
 		}
 	}
 }
+#endif
 
 
 void MPLanHostOptionsMenuClass::Start_Game(cGameData* theGame)
@@ -418,6 +454,7 @@ MPLanHostBasicOptionsTabClass::On_Init_Dialog (void)
 
 	int sidePref = cNetInterface::Get_Side_Preference();
 
+#if RENEGADE_WITH_LEGACY_WOL
 	if (wolGame) {
 		RefPtr<WWOnline::Session> wolSession = WWOnline::Session::GetInstance(false);
 
@@ -433,6 +470,7 @@ MPLanHostBasicOptionsTabClass::On_Init_Dialog (void)
 			}
 		}
 	}
+#endif
 
 	InitSideChoiceCombo(sidePref);
 
@@ -639,6 +677,12 @@ MPLanHostAdvancedOptionsTabClass::On_Init_Dialog (void)
 		basicTab->Release_Ref();
 	}
 
+#if !RENEGADE_WITH_SERVER_CONFIG_DIALOGS
+	if (Get_Dlg_Item(IDC_MENU_MP_LAN_SLAVE_SERVER_BUTTON) != NULL) {
+		Enable_Dlg_Item (IDC_MENU_MP_LAN_SLAVE_SERVER_BUTTON, false);
+	}
+#endif
+
 #ifdef FREEDEDICATEDSERVER
 	WWASSERT(PTheGameData != NULL);
 	The_Game ()->IsDedicated.Set(true);
@@ -804,7 +848,9 @@ MPLanHostAdvancedOptionsTabClass::On_Command (int ctrl_id, int message_id, uint3
 		//
 		case IDC_MENU_MP_LAN_SLAVE_SERVER_BUTTON:
 			if (WW3D::Is_Windowed()) {
+#if RENEGADE_WITH_SERVER_CONFIG_DIALOGS
 				START_DIALOG(SlaveServerDialogClass);
+#endif
 			} else {
 				DlgMsgBox::DoDialog(IDS_MENU_TEXT329, IDS_SLAVES_NEED_WINDOWED, DlgMsgBox::Okay);
 			}
@@ -981,6 +1027,9 @@ void MPLanHostAdvancedOptionsTabClass::ConfigureWOLControls(void)
 
 bool MPLanHostAdvancedOptionsTabClass::IsHostAClanMember(void) const
 {
+#if !RENEGADE_WITH_LEGACY_WOL
+	return false;	// ubuntu-touch: clans only exist on Westwood Online
+#else
 	GameModeClass* gameMode = GameModeManager::Find("WOL");
 
 	if (gameMode && gameMode->Is_Active()) {
@@ -995,6 +1044,7 @@ bool MPLanHostAdvancedOptionsTabClass::IsHostAClanMember(void) const
 	}
 
 	return false;
+#endif
 }
 
 
@@ -1109,7 +1159,7 @@ MPLanHostMapCycleOptionsTabClass::On_Apply (void)
 			//
 			int curr_sel = combobox_ctrl->Get_Curr_Sel ();
 			if (curr_sel != -1) {
-				const ModPackageClass *package = (const ModPackageClass *)combobox_ctrl->Get_Item_Data (curr_sel);
+				const ModPackageClass *package = Mod_Package_From_Item_Data (combobox_ctrl->Get_Item_Data (curr_sel));
 				if (package != NULL) {
 					The_Game ()->Set_Mod_Name (package->Get_Package_Filename ());
 				} else {
@@ -1225,7 +1275,7 @@ MPLanHostMapCycleOptionsTabClass::Build_Mod_Package_List (void)
 
 			int item_index = combobx_ctrl->Add_String (curr_name);
 			if (item_index != -1) {
-				combobx_ctrl->Set_Item_Data (item_index, (uint32_t)package);
+				combobx_ctrl->Set_Item_Data (item_index, (uint32_t)(index + 1));
 
 				//
 				//	Is this the default entry?  If so select it...
@@ -1390,7 +1440,7 @@ MPLanHostMapCycleOptionsTabClass::Populate_Map_List_Ctrl (void)
 	//
 	int curr_sel = combobox_ctrl->Get_Curr_Sel ();
 	if (curr_sel != -1) {
-		const ModPackageClass *package = (const ModPackageClass *)combobox_ctrl->Get_Item_Data (curr_sel);
+		const ModPackageClass *package = Mod_Package_From_Item_Data (combobox_ctrl->Get_Item_Data (curr_sel));
 
 		//
 		//	Build a list of levels from the current mod package (or without a mod package)
@@ -1561,9 +1611,9 @@ MPLanHostMapCycleOptionsTabClass::Build_Map_List (void)
 	}
 #endif // WWDEBUG
 
-	for (file_find = ::FindFirstFile (file_filter, &find_info);
+	for (file_find = ::Renegade_FindFirstFile (file_filter, &find_info);
 		 (file_find != INVALID_HANDLE_VALUE) && keep_going;
-		  keep_going = ::FindNextFile (file_find, &find_info))
+		  keep_going = ::Renegade_FindNextFile (file_find, &find_info))
 	{
 		//
 		//	Convert the string to a wide character format
@@ -1578,7 +1628,7 @@ MPLanHostMapCycleOptionsTabClass::Build_Map_List (void)
 	}
 
 	if (file_find != INVALID_HANDLE_VALUE) {
-		::FindClose (file_find);
+		::Renegade_FindClose (file_find);
 	}
 
 	return ;

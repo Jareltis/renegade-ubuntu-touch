@@ -2861,12 +2861,16 @@ static bool	Is_HUD_Displayed( void );
 
 static void HUD_On_Screen_Resolution_Changed( void )
 {
+	// ubuntu-touch: a new text size (StyleMgrClass::Set_Phone_Font_Scale) counts as a change too
+	static int CachedFontSerial = 0;
+	const int font_serial = StyleMgrClass::Get_Font_Configuration_Serial();
 	const RectClass layout_rect = Get_HUD_Layout_Rect();
-	if (layout_rect == CachedHUDLayoutRect) {
+	if (layout_rect == CachedHUDLayoutRect && font_serial == CachedFontSerial) {
 		return;
 	}
 
 	CachedHUDLayoutRect = layout_rect;
+	CachedFontSerial = font_serial;
 	StyleMgrClass::Refresh_Fonts();
 	FontCharsClass *ingame_font = StyleMgrClass::Peek_Font( StyleMgrClass::FONT_INGAME_TXT );
 	if (TargetNameRenderer != NULL) {

@@ -286,6 +286,32 @@ namespace stl = std;
 
 namespace bgfx
 {
+	// ubuntu-touch: render thread counters for the GGC_BGFX_PROFILE report (bgfx.cpp)
+	extern uint32_t g_ggcViewChanges;
+	extern uint32_t g_ggcFrameBufferChanges;
+	extern uint32_t g_ggcClears;
+	extern uint32_t g_ggcDraws;
+	// GGC_BGFX_PROFILE=2: glFinish at the end of each frame, its time reported as the GPU's tail
+	int ggcProfileLevel();
+	extern uint64_t g_ggcGpuTail;
+	// GGC_GPU_SYNC: 1 = wait for the GPU to finish each frame at its end, 2 = wait for the previous
+	// frame (one frame of overlap), 3 = only flush the frame to the GPU at its end. On the phone (Mali,
+	// MediaTek's GPU frequency governor) the governor otherwise holds the GPU clock near its minimum.
+	// The game changes it at run time (its GPU setting, ggcphone.cpp); the render thread reads it per frame.
+	int ggcGpuSyncMode();
+	void ggcSetGpuSyncMode(int mode);
+	// GGC_PRESENT_THREAD: the window presented by a thread of its own (glcontext_egl.cpp, GgcPresenter).
+	// The game switches it at run time; the render thread follows between frames (renderer_gl.cpp).
+	bool ggcPresentThreadWanted();
+	void ggcSetPresentThread(bool on);
+	// GGC_BGFX_PROFILE=3: per view, the GPU's time (a glFinish at every change of view: the wait is the
+	// view's GPU work, which starts at that flush), the CPU's time, draws and primitives, and its name
+	extern uint64_t g_ggcViewGpu[BGFX_CONFIG_MAX_VIEWS];
+	extern uint64_t g_ggcViewCpu[BGFX_CONFIG_MAX_VIEWS];
+	extern uint32_t g_ggcViewDrawCount[BGFX_CONFIG_MAX_VIEWS];
+	extern uint64_t g_ggcViewPrims[BGFX_CONFIG_MAX_VIEWS];
+	extern const char* g_ggcViewName[BGFX_CONFIG_MAX_VIEWS];
+
 	static constexpr uint32_t kChunkMagicTex = BX_MAKEFOURCC('T', 'E', 'X', 0x0);
 
 	// Palette:
@@ -5703,7 +5729,12 @@ namespace bgfx
 			if (isValid(_handle) )
 			{
 				const FrameBufferRef& fbr = m_frameBufferRef[_handle.idx];
-				if (!fbr.m_window)
+				// ubuntu-touch: the OpenGL (ES) renderer can also read an off-screen frame buffer (its
+				// FBO, see requestScreenShot in renderer_gl.cpp); the other renderers cannot.
+				const bool glRenderer = RendererType::OpenGL == m_renderCtx->getRendererType()
+					|| RendererType::OpenGLES == m_renderCtx->getRendererType()
+					;
+				if (!fbr.m_window && !glRenderer)
 				{
 					BX_TRACE("requestScreenShot can be done only for window frame buffer handles (handle: %d).", _handle.idx);
 					return;

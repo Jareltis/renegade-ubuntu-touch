@@ -44,7 +44,11 @@
 
 #include <SDL3/SDL.h>
 
+#include "ww3d2/presentrotation.h"
+#include "touchcontrols.h"
+
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 
@@ -168,7 +172,12 @@ static const KeyboardMapping KeyboardMappings[] = {
 
 #undef MAP_KEY
 
-std::mutex InputMutex;
+// ubuntu-touch: recursive. SDL calls the event watch again from inside calls made with the lock held:
+// leaving the relative mouse mode on focus loss (Handle_Focus_Change) makes SDL's Wayland backend warp
+// the cursor back, which it emulates with a mouse motion event, delivered at once to this event watch.
+// With a plain mutex the main thread waited for itself for good (a desktop window that lost the focus
+// during a mission froze).
+std::recursive_mutex InputMutex;
 bool KeyboardHeld[DirectInput::NUM_KEYBOARD_BUTTONS] = {};
 bool KeyboardPressed[DirectInput::NUM_KEYBOARD_BUTTONS] = {};
 bool KeyboardReleased[DirectInput::NUM_KEYBOARD_BUTTONS] = {};
@@ -314,6 +323,13 @@ void Convert_Window_Coordinates_To_Render(float x, float y, float &render_x, flo
 
 	render_x = x * static_cast<float>(pixel_width) / static_cast<float>(window_width);
 	render_y = y * static_cast<float>(pixel_height) / static_cast<float>(window_height);
+
+	// ubuntu-touch: window pixels -> the logical (rotated / scaled) picture the game draws.
+	if (GgcPresentRotation::Active()) {
+		const float physical_x = render_x;
+		const float physical_y = render_y;
+		GgcPresentRotation::ToLogical(physical_x, physical_y, static_cast<float>(pixel_width), static_cast<float>(pixel_height), render_x, render_y);
+	}
 }
 
 void Convert_Render_Coordinates_To_Window(float x, float y, float &window_x, float &window_y)
@@ -337,6 +353,13 @@ void Convert_Render_Coordinates_To_Window(float x, float y, float &window_x, flo
 	if (!SDL_GetWindowSizeInPixels(window, &pixel_width, &pixel_height) || pixel_width <= 0 || pixel_height <= 0) {
 		pixel_width = window_width;
 		pixel_height = window_height;
+	}
+
+	// ubuntu-touch: logical picture -> window pixels, the inverse of the mapping above.
+	if (GgcPresentRotation::Active()) {
+		const float logical_x = x;
+		const float logical_y = y;
+		GgcPresentRotation::ToPhysical(logical_x, logical_y, static_cast<float>(pixel_width), static_cast<float>(pixel_height), x, y);
 	}
 
 	window_x = x * static_cast<float>(window_width) / static_cast<float>(pixel_width);
@@ -390,6 +413,9 @@ void Update_Capture_Mode(void)
 
 	Vector3 cursor_pos;
 	DirectInput::Get_Cursor_Pos(&cursor_pos);
+	if (SDL_getenv("GGC_TOUCH_DEBUG") != NULL) {
+		std::fprintf(stderr, "[touch] capture mode %d -> %d: input flushed\n", CapturedState ? 1 : 0, shooter_mode ? 1 : 0);
+	}
 	DirectInput::Flush();
 	DirectInput::Reset_Cursor_Pos(Vector2(cursor_pos.X, cursor_pos.Y));
 
@@ -399,7 +425,26 @@ void Update_Capture_Mode(void)
 
 bool SDLCALL DirectInput_Event_Watch(void *, SDL_Event *event)
 {
-	std::lock_guard<std::mutex> lock(InputMutex);
+	// ubuntu-touch: fingers go to the touch controls, which feed keys and mouse back in through the
+	// Touch_* functions below (they take the lock themselves).
+	if (event->type == SDL_EVENT_FINGER_DOWN || event->type == SDL_EVENT_FINGER_MOTION
+		|| event->type == SDL_EVENT_FINGER_UP || event->type == SDL_EVENT_FINGER_CANCELED) {
+		TouchControls::Handle_Event(*event);
+		return true;
+	}
+	// ubuntu-touch: a finger lifted while another app or the lock screen is in front never comes
+	// back as a finger-up event: the touch controls let go of everything when the window loses focus.
+	if (event->type == SDL_EVENT_WINDOW_FOCUS_LOST || event->type == SDL_EVENT_WILL_ENTER_BACKGROUND
+		|| event->type == SDL_EVENT_DID_ENTER_BACKGROUND) {
+		TouchControls::Focus_Lost();
+	}
+	if (TouchControls::Is_Enabled()
+		&& (event->type == SDL_EVENT_WINDOW_FOCUS_LOST || event->type == SDL_EVENT_WINDOW_FOCUS_GAINED)) {
+		std::fprintf(stderr, "[ggc] %llu ms: keyboard focus %s\n", static_cast<unsigned long long>(SDL_GetTicks()),
+			event->type == SDL_EVENT_WINDOW_FOCUS_GAINED ? "gained" : "lost");
+	}
+
+	std::lock_guard<std::recursive_mutex> lock(InputMutex);
 
 	switch (event->type) {
 		case SDL_EVENT_WILL_ENTER_FOREGROUND:
@@ -445,8 +490,21 @@ bool SDLCALL DirectInput_Event_Watch(void *, SDL_Event *event)
 				Set_Pending_Cursor_Position(event->motion.x, event->motion.y);
 				break;
 			}
-			PendingMouseAxis[DirectInput::MOUSE_X_AXIS] += static_cast<int32_t>(std::lround(event->motion.xrel));
-			PendingMouseAxis[DirectInput::MOUSE_Y_AXIS] += static_cast<int32_t>(std::lround(event->motion.yrel));
+			{
+				// ubuntu-touch: motion on a rotated picture turns with it.
+				float delta_x = event->motion.xrel;
+				float delta_y = event->motion.yrel;
+				SDL_Window *motion_window = Get_Input_Window();
+				int motion_width = 0;
+				int motion_height = 0;
+				if (GgcPresentRotation::Active() && motion_window != NULL
+					&& SDL_GetWindowSize(motion_window, &motion_width, &motion_height) && motion_width > 0 && motion_height > 0) {
+					GgcPresentRotation::DeltaToLogical(event->motion.xrel, event->motion.yrel,
+						static_cast<float>(motion_width), static_cast<float>(motion_height), delta_x, delta_y);
+				}
+				PendingMouseAxis[DirectInput::MOUSE_X_AXIS] += static_cast<int32_t>(std::lround(delta_x));
+				PendingMouseAxis[DirectInput::MOUSE_Y_AXIS] += static_cast<int32_t>(std::lround(delta_y));
+			}
 			// WWUI hit-testing/rendering uses the drawable resolution even while
 			// gameplay input remains driven by relative mouse axes.
 			Set_Pending_Cursor_Position(event->motion.x, event->motion.y);
@@ -523,7 +581,7 @@ void DirectInput::Init( void )
 	}
 
 	{
-		std::lock_guard<std::mutex> lock(InputMutex);
+		std::lock_guard<std::recursive_mutex> lock(InputMutex);
 		Flush_Locked();
 		std::memset(DIKeyboardButtons, 0, sizeof(DIKeyboardButtons));
 		std::memset(DIMouseButtons, 0, sizeof(DIMouseButtons));
@@ -559,7 +617,7 @@ void DirectInput::Shutdown( void )
 
 void DirectInput::Flush( void )
 {
-	std::lock_guard<std::mutex> lock(InputMutex);
+	std::lock_guard<std::recursive_mutex> lock(InputMutex);
 	Flush_Locked();
 	std::memset(DIKeyboardButtons, 0, sizeof(DIKeyboardButtons));
 	std::memset(DIMouseButtons, 0, sizeof(DIMouseButtons));
@@ -585,7 +643,7 @@ void DirectInput::Acquire(void)
 	CursorPos.Z = 0.0f;
 
 	{
-		std::lock_guard<std::mutex> lock(InputMutex);
+		std::lock_guard<std::recursive_mutex> lock(InputMutex);
 		PendingCursorPos = CursorPos;
 	}
 
@@ -629,7 +687,7 @@ void DirectInput::Handle_Focus_Change(bool focused)
 
 void DirectInput::ReadKeyboard( void )
 {
-	std::lock_guard<std::mutex> lock(InputMutex);
+	std::lock_guard<std::recursive_mutex> lock(InputMutex);
 
 	for (int index = 0; index < NUM_KEYBOARD_BUTTONS; ++index) {
 		DIKeyboardButtons[index] = Build_Button_State(KeyboardHeld[index], KeyboardPressed[index], KeyboardReleased[index]);
@@ -648,7 +706,7 @@ void DirectInput::ReadKeyboard( void )
 
 void DirectInput::ReadMouse( void )
 {
-	std::lock_guard<std::mutex> lock(InputMutex);
+	std::lock_guard<std::recursive_mutex> lock(InputMutex);
 
 	for (int index = 0; index < NUM_MOUSE_BUTTONS; ++index) {
 		DIMouseButtons[index] = Build_Button_State(MouseHeld[index], MousePressed[index], MouseReleased[index]);
@@ -699,8 +757,99 @@ void DirectInput::ReadJoystick( void )
 	DIJoystickAxis[JOYSTICK_Y_AXIS] = axis_y;
 }
 
+// ubuntu-touch: see directinput.h and touchcontrols.h.
+namespace {
+float TouchMotionRemainderX = 0.0f;
+float TouchMotionRemainderY = 0.0f;
+}
+
+void DirectInput::Touch_Key(int dik, bool down)
+{
+	std::lock_guard<std::recursive_mutex> lock(InputMutex);
+	if (dik <= 0 || dik >= NUM_KEYBOARD_BUTTONS) {
+		return;
+	}
+	static const bool debug = SDL_getenv("GGC_TOUCH_DEBUG") != NULL;
+	if (debug) {
+		std::fprintf(stderr, "[touch] key %d %s (focus %d acquired %d captured %d capture-state %d)\n", dik, down ? "down" : "up",
+			InputFocusState ? 1 : 0, InputAcquiredState ? 1 : 0, Captured ? 1 : 0, CapturedState ? 1 : 0);
+	}
+	if (down) {
+		if (!KeyboardHeld[dik]) {
+			KeyboardPressed[dik] = true;
+		}
+		KeyboardHeld[dik] = true;
+		PendingLastKeyPressed = dik;
+	} else {
+		if (KeyboardHeld[dik]) {
+			KeyboardReleased[dik] = true;
+		}
+		KeyboardHeld[dik] = false;
+	}
+}
+
+void DirectInput::Touch_Mouse_Button(int index, bool down)
+{
+	std::lock_guard<std::recursive_mutex> lock(InputMutex);
+	if (index < 0 || index >= NUM_MOUSE_BUTTONS) {
+		return;
+	}
+	if (down) {
+		if (!MouseHeld[index]) {
+			MousePressed[index] = true;
+		}
+		MouseHeld[index] = true;
+	} else {
+		if (MouseHeld[index]) {
+			MouseReleased[index] = true;
+		}
+		MouseHeld[index] = false;
+	}
+}
+
+void DirectInput::Touch_Cursor(float x, float y)
+{
+	std::lock_guard<std::recursive_mutex> lock(InputMutex);
+	PendingCursorPos.X = x;
+	PendingCursorPos.Y = y;
+}
+
+void DirectInput::Touch_Mouse_Motion(float dx, float dy)
+{
+	std::lock_guard<std::recursive_mutex> lock(InputMutex);
+	// Mouse counts are whole numbers: keep the fractions for the next move.
+	TouchMotionRemainderX += dx;
+	TouchMotionRemainderY += dy;
+	const float whole_x = std::trunc(TouchMotionRemainderX);
+	const float whole_y = std::trunc(TouchMotionRemainderY);
+	TouchMotionRemainderX -= whole_x;
+	TouchMotionRemainderY -= whole_y;
+	PendingMouseAxis[MOUSE_X_AXIS] += static_cast<int32_t>(whole_x);
+	PendingMouseAxis[MOUSE_Y_AXIS] += static_cast<int32_t>(whole_y);
+}
+
+void DirectInput::Touch_Wheel(int amount)
+{
+	std::lock_guard<std::recursive_mutex> lock(InputMutex);
+	PendingMouseAxis[MOUSE_Z_AXIS] += amount;
+}
+
+void DirectInput::Touch_Focus(void)
+{
+	// A phone shell may never hand a keyboard focus to a touch-only app: a finger on the window is
+	// proof enough that it is in front.
+	std::lock_guard<std::recursive_mutex> lock(InputMutex);
+	if (!InputFocusState) {
+		DirectInput::Handle_Focus_Change(true);
+	}
+	GameInFocus = true;
+}
+
 void DirectInput::Read( void )
 {
+	// ubuntu-touch: scripted touch input, delayed releases of the touch controls.
+	TouchControls::Update();
+
 	SDL_PumpEvents();
 
 	if (!InputFocusState) {
@@ -736,7 +885,7 @@ void DirectInput::Reset_Cursor_Pos (const Vector2 &pos)
 	CursorPos.X = pos.X;
 	CursorPos.Y = pos.Y;
 
-	std::lock_guard<std::mutex> lock(InputMutex);
+	std::lock_guard<std::recursive_mutex> lock(InputMutex);
 	PendingCursorPos.X = pos.X;
 	PendingCursorPos.Y = pos.Y;
 }

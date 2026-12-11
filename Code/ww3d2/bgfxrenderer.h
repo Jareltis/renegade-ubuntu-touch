@@ -105,7 +105,9 @@ public:
     static bgfx::ProgramHandle Get_Overlay_Program();
     static bgfx::ProgramHandle Get_Movie_YUV_Program();
     static bgfx::UniformHandle Get_Movie_YUV_Config_Uniform();
-    static bgfx::ProgramHandle Get_Mesh_Program(MeshShaderProgram program, bool skinned = false);
+    // ubuntu-touch: alpha_test false = the program without the alpha test's discard (fs_mesh_opaque)
+    // ubuntu-touch: lite = a light program (lighting per vertex, no shadow receiving, no bump mapping)
+    static bgfx::ProgramHandle Get_Mesh_Program(MeshShaderProgram program, bool skinned = false, bool alpha_test = true, bool lite = false);
     static bgfx::UniformHandle Get_Fog_Config_Uniform();
     static bgfx::UniformHandle Get_Fog_Color_Uniform();
     static bgfx::UniformHandle Get_Frag_Config_Uniform();

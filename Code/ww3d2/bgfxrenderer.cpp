@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cctype>
 #include <cstring>
+void Dynamic_VB_Profile_Report(unsigned frames);	// bgfxdynamicbuffer.cpp (GGC_DRAW_PROFILE)
 #include <cmath>
 #include <mutex>
 #include <algorithm>
@@ -29,6 +30,7 @@
 #include "indexbuffer.h"
 #include "mesh.h"
 #include "pot.h"
+#include "presentrotation.h"
 #include "rawfile.h"
 #include "shadowmap.h"
 #include "surfaceclass.h"
@@ -85,6 +87,26 @@ bgfx::ProgramHandle BgfxRenderer::MeshProgram = BGFX_INVALID_HANDLE;
 bgfx::ProgramHandle BgfxRenderer::MeshTexgenProgram = BGFX_INVALID_HANDLE;
 bgfx::ProgramHandle BgfxRenderer::MeshSkinProgram = BGFX_INVALID_HANDLE;
 bgfx::ProgramHandle BgfxRenderer::MeshSkinTexgenProgram = BGFX_INVALID_HANDLE;
+
+namespace
+{
+// ubuntu-touch: the mesh programs without the alpha test (fs_mesh_opaque.sc), for every draw without
+// one: a shader that may discard keeps the GPU from testing depth before shading, and on a phone's tile
+// GPU every layer hidden behind the nearest wall was shaded in full (a view at the GDI barracks: 33 ms
+// of GPU time per frame). GGC_MESH_DISCARD_ALWAYS=1 uses the alpha test programs for every draw again.
+bgfx::ProgramHandle MeshOpaqueProgram = BGFX_INVALID_HANDLE;
+bgfx::ProgramHandle MeshTexgenOpaqueProgram = BGFX_INVALID_HANDLE;
+bgfx::ProgramHandle MeshSkinOpaqueProgram = BGFX_INVALID_HANDLE;
+bgfx::ProgramHandle MeshSkinTexgenOpaqueProgram = BGFX_INVALID_HANDLE;
+
+// ubuntu-touch: the light programs (vs_mesh*_lite.sc, fs_mesh_lite*.sc), for every draw that neither
+// receives shadows nor uses bump mapping (with shadows off, all of them). The material is lit per
+// vertex, as the original game's D3D8 fixed-function pipeline did it, and a pixel gets four values
+// from the vertex shader instead of ten. Index: [texgen][skinned][alpha test].
+bgfx::ProgramHandle MeshLitePrograms[2][2][2] = {
+    {{BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE}, {BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE}},
+    {{BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE}, {BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE}}};
+}
 Matrix4 BgfxRenderer::CurrentViewMatrix(true);
 Matrix4 BgfxRenderer::CurrentProjectionMatrix(true);
 
@@ -176,8 +198,80 @@ bgfx::DynamicIndexBufferHandle Allocate_Stream_Indices(uint32_t count, uint32_t 
     return handle;
 }
 
+
+// ubuntu-touch: GGC_DRAW_PROFILE=1 counts the draws of a frame by the kind of geometry buffer they come
+// from and the vertex bytes each kind copies into the per-frame stream buffers; averages per frame on
+// stderr every two seconds.
+struct DrawProfile
+{
+    int enabled = -1;
+    uint32_t frames = 0;
+    uint64_t lastReport = 0;
+    uint32_t draws[4][2] = {};      // [buffer type][direct]
+    uint64_t streamBytes[4] = {};
+    uint32_t shadowOnly = 0;
+
+    bool On()
+    {
+        if (enabled < 0) {
+            const char *value = std::getenv("GGC_DRAW_PROFILE");
+            enabled = (value != nullptr && value[0] == '1') ? 1 : 0;
+        }
+        return enabled != 0;
+    }
+
+    void Frame()
+    {
+        if (!On()) {
+            return;
+        }
+        ++frames;
+        const uint64_t now = SDL_GetTicks();
+        if (lastReport == 0) {
+            lastReport = now;
+            return;
+        }
+        if (now - lastReport < 2000 || frames == 0) {
+            return;
+        }
+        static const char *const names[4] = { "static", "sorting", "dynamic", "dynamic-sorting" };
+        std::fprintf(stderr, "[draws] per frame (%u frames):", frames);
+        for (int type = 0; type < 4; ++type) {
+            std::fprintf(stderr, " %s %.0f (direct %.0f, %.0f KB)", names[type],
+                double(draws[type][0] + draws[type][1]) / frames, double(draws[type][1]) / frames,
+                double(streamBytes[type]) / 1024.0 / frames);
+        }
+        std::fprintf(stderr, "; shadow-only %.0f\n", double(shadowOnly) / frames);
+        Dynamic_VB_Profile_Report(frames);
+        frames = 0;
+        lastReport = now;
+        std::memset(draws, 0, sizeof(draws));
+        std::memset(streamBytes, 0, sizeof(streamBytes));
+        shadowOnly = 0;
+    }
+};
+DrawProfile TheDrawProfile;
+
+// ubuntu-touch: dynamic vertex buffers copied whole to this frame's stream, so that every further
+// draw from the same buffer in the frame uses that copy. The sorting renderer puts all sorted polygons
+// of a pass into one dynamic buffer and draws it in hundreds of runs (one per change of object along
+// the depth order); copying each run's whole vertex range again moved about 10 MB per frame on a
+// phone. A buffer's serial names its contents (a write gives it a new one), so a copy is only used
+// for the contents it was made from.
+struct StreamCopy
+{
+    uint32_t Serial;
+    uint32_t LayoutHash;
+    bgfx::DynamicVertexBufferHandle Handle;
+    uint32_t FirstVertex;
+    uint32_t VertexCount;
+};
+std::vector<StreamCopy> StreamCopies;
+
 void Advance_Geometry_Stream_Frame()
 {
+    StreamCopies.clear();
+    TheDrawProfile.Frame();
     GeometryStreamFrameIndex = (GeometryStreamFrameIndex + 1) % GeometryStreamFrameCount;
     GeometryStreamFrame &frame = GeometryStreamFrames[GeometryStreamFrameIndex];
     for (StreamVertexBuffer &buffer : frame.Vertices) {
@@ -341,9 +435,270 @@ bgfx::FrameBufferHandle Resolve_Frame_Buffer(TextureClass *texture)
     return texture->Get_Bgfx_Frame_Buffer();
 }
 
+// ubuntu-touch: present transform for phones (rotation and render scale, see presentrotation.h).
+// While it is active, every view that drew to the window draws into a "present" target of the
+// logical size (landscape, possibly smaller than the window) instead, and the last view of each
+// frame draws that target rotated and stretched into the window. BgfxRenderer::Width/Height hold
+// the logical size; the window's (back buffer's) pixel size is kept here.
+struct PresentTransformState
+{
+    bgfx::FrameBufferHandle FrameBuffer = BGFX_INVALID_HANDLE;
+    bgfx::TextureHandle Color = BGFX_INVALID_HANDLE;
+    uint32_t TargetWidth = 0;
+    uint32_t TargetHeight = 0;
+    uint32_t PhysicalWidth = 0;
+    uint32_t PhysicalHeight = 0;
+};
+PresentTransformState PresentTransform;
+
+bool Present_Transform_Active()
+{
+    return GgcPresentRotation::Active();
+}
+
+bgfx::FrameBufferHandle Get_Present_Frame_Buffer()
+{
+    if (Present_Transform_Active() && bgfx::isValid(PresentTransform.FrameBuffer)) {
+        return PresentTransform.FrameBuffer;
+    }
+    bgfx::FrameBufferHandle back_buffer = BGFX_INVALID_HANDLE;
+    return back_buffer;
+}
+
 bgfx::FrameBufferHandle Get_Current_Frame_Buffer()
 {
+    if (CurrentRenderTargetTexture == nullptr) {
+        return Get_Present_Frame_Buffer();
+    }
     return Resolve_Frame_Buffer(CurrentRenderTargetTexture);
+}
+
+// Static quads of the present pass, one per rotation (0, 90, 270): the pass is the last thing of a
+// frame and must reach the screen even when the frame used up the geometry streams.
+bgfx::VertexBufferHandle PresentQuads[3] = { BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE };
+// Full-window quad that sets the window's alpha to 1 when there is no present pass.
+bgfx::VertexBufferHandle OpaqueAlphaQuad = BGFX_INVALID_HANDLE;
+
+struct PresentVertex
+{
+    float X, Y, Z;
+    std::uint32_t Color;
+    float U, V;
+};
+
+uint32_t Physical_Back_Buffer_Width(uint32_t logical_width)
+{
+    return (PresentTransform.PhysicalWidth > 0) ? PresentTransform.PhysicalWidth : logical_width;
+}
+
+uint32_t Physical_Back_Buffer_Height(uint32_t logical_height)
+{
+    return (PresentTransform.PhysicalHeight > 0) ? PresentTransform.PhysicalHeight : logical_height;
+}
+
+void Destroy_Present_Target()
+{
+    if (bgfx::isValid(PresentTransform.FrameBuffer)) {
+        bgfx::destroy(PresentTransform.FrameBuffer); // created with destroyTextures = true
+    }
+    PresentTransform.FrameBuffer = BGFX_INVALID_HANDLE;
+    PresentTransform.Color = BGFX_INVALID_HANDLE;
+    PresentTransform.TargetWidth = 0;
+    PresentTransform.TargetHeight = 0;
+}
+
+void Destroy_Present_Resources()
+{
+    Destroy_Present_Target();
+    for (bgfx::VertexBufferHandle &quad : PresentQuads) {
+        if (bgfx::isValid(quad)) {
+            bgfx::destroy(quad);
+        }
+        quad = BGFX_INVALID_HANDLE;
+    }
+    if (bgfx::isValid(OpaqueAlphaQuad)) {
+        bgfx::destroy(OpaqueAlphaQuad);
+    }
+    OpaqueAlphaQuad = BGFX_INVALID_HANDLE;
+}
+
+void Ensure_Present_Target(uint32_t logical_width, uint32_t logical_height)
+{
+    if (!Present_Transform_Active() || logical_width == 0 || logical_height == 0) {
+        return;
+    }
+    if (bgfx::isValid(PresentTransform.FrameBuffer)
+        && PresentTransform.TargetWidth == logical_width
+        && PresentTransform.TargetHeight == logical_height) {
+        return;
+    }
+    Destroy_Present_Target();
+    // OpenGL ES only guarantees RGBA8 render targets.
+    bgfx::TextureHandle attachments[2];
+    attachments[0] = bgfx::createTexture2D(static_cast<uint16_t>(logical_width), static_cast<uint16_t>(logical_height),
+        false, 1, bgfx::TextureFormat::RGBA8, BGFX_TEXTURE_RT | BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+    attachments[1] = bgfx::createTexture2D(static_cast<uint16_t>(logical_width), static_cast<uint16_t>(logical_height),
+        false, 1, bgfx::TextureFormat::D24S8, BGFX_TEXTURE_RT_WRITE_ONLY);
+    if (!bgfx::isValid(attachments[0]) || !bgfx::isValid(attachments[1])) {
+        for (bgfx::TextureHandle &attachment : attachments) {
+            if (bgfx::isValid(attachment)) {
+                bgfx::destroy(attachment);
+            }
+        }
+        std::fprintf(stderr, "[ggc] present target %ux%u: texture creation failed, drawing to the window directly\n",
+            logical_width, logical_height);
+        return;
+    }
+    PresentTransform.FrameBuffer = bgfx::createFrameBuffer(2, attachments, true);
+    if (!bgfx::isValid(PresentTransform.FrameBuffer)) {
+        bgfx::destroy(attachments[0]);
+        bgfx::destroy(attachments[1]);
+        PresentTransform.FrameBuffer = BGFX_INVALID_HANDLE;
+        std::fprintf(stderr, "[ggc] present target %ux%u: frame buffer creation failed, drawing to the window directly\n",
+            logical_width, logical_height);
+        return;
+    }
+    PresentTransform.Color = attachments[0];
+    PresentTransform.TargetWidth = logical_width;
+    PresentTransform.TargetHeight = logical_height;
+    bgfx::setName(PresentTransform.FrameBuffer, "PresentTransform");
+    std::fprintf(stderr, "[ggc] present transform: rotation %d, target %ux%u, window %ux%u\n",
+        GgcPresentRotation::GetFor(static_cast<int>(PresentTransform.PhysicalWidth), static_cast<int>(PresentTransform.PhysicalHeight)),
+        logical_width, logical_height, PresentTransform.PhysicalWidth, PresentTransform.PhysicalHeight);
+}
+
+// The two views after every view the game allocates in a frame.
+bgfx::ViewId Present_View_Id()
+{
+    const bgfx::Caps *caps = bgfx::getCaps();
+    const uint32_t max_views = (caps != nullptr && caps->limits.maxViews > 0) ? caps->limits.maxViews : 256u;
+    return static_cast<bgfx::ViewId>(max_views - 2u);
+}
+
+bgfx::ViewId Opaque_Alpha_View_Id()
+{
+    return static_cast<bgfx::ViewId>(Present_View_Id() + 1u);
+}
+
+// Draws the present target, rotated and/or stretched, into the window. Texture coordinates carry
+// the rotation and the bottom-left render-target origin of GL/GLES; the stretch is bilinear.
+void Submit_Present_Pass(bgfx::ProgramHandle program, bgfx::UniformHandle texture_uniform,
+    bgfx::UniformHandle overlay_config_uniform, const bgfx::VertexLayout &layout)
+{
+    if (!Present_Transform_Active() || !bgfx::isValid(PresentTransform.FrameBuffer) || !bgfx::isValid(program)
+        || !bgfx::isValid(texture_uniform) || !bgfx::isValid(overlay_config_uniform)) {
+        return;
+    }
+    const uint32_t pw = PresentTransform.PhysicalWidth;
+    const uint32_t ph = PresentTransform.PhysicalHeight;
+    if (pw == 0 || ph == 0) {
+        return;
+    }
+    const int rotation = GgcPresentRotation::GetFor(static_cast<int>(pw), static_cast<int>(ph));
+    bgfx::VertexBufferHandle &quad = PresentQuads[(rotation == 90) ? 1 : (rotation == 270) ? 2 : 0];
+    if (!bgfx::isValid(quad)) {
+        const bgfx::Caps *caps = bgfx::getCaps();
+        const bool flip_v = caps != nullptr && caps->originBottomLeft;
+        PresentVertex vertices[6];
+        // fx, fy: corner of the window, normalized, top-left origin.
+        const auto corner = [&](PresentVertex &out, float fx, float fy) {
+            out.X = fx * 2.0f - 1.0f;
+            out.Y = 1.0f - fy * 2.0f;
+            out.Z = 0.0f;
+            out.Color = 0xffffffffu;
+            float u = fx;
+            float v = fy;
+            if (rotation == 90) {
+                u = 1.0f - fy;
+                v = fx;
+            } else if (rotation == 270) {
+                u = fy;
+                v = 1.0f - fx;
+            }
+            out.U = u;
+            out.V = flip_v ? (1.0f - v) : v;
+        };
+        corner(vertices[0], 0.0f, 0.0f);
+        corner(vertices[1], 1.0f, 0.0f);
+        corner(vertices[2], 0.0f, 1.0f);
+        corner(vertices[3], 1.0f, 0.0f);
+        corner(vertices[4], 1.0f, 1.0f);
+        corner(vertices[5], 0.0f, 1.0f);
+        quad = bgfx::createVertexBuffer(bgfx::copy(vertices, sizeof(vertices)), layout);
+        if (!bgfx::isValid(quad)) {
+            return;
+        }
+    }
+
+    // The picture shift (on-screen keyboard, see presentrotation.h) is given in logical pixels "up":
+    // up in clip space for an upright picture, sideways for a rotated one.
+    float model[16];
+    std::memcpy(model, IdentityMatrix, sizeof(model));
+    const float shift = GgcPresentRotation::Shift();
+    if (shift > 0.0f && PresentTransform.TargetHeight > 0) {
+        const float amount = 2.0f * shift / static_cast<float>(PresentTransform.TargetHeight);
+        if (rotation == 90) {
+            model[12] = -amount;
+        } else if (rotation == 270) {
+            model[12] = amount;
+        } else {
+            model[13] = amount;
+        }
+    }
+    const bgfx::ViewId view = Present_View_Id();
+    bgfx::setViewName(view, "PresentTransform");
+    bgfx::setViewMode(view, bgfx::ViewMode::Sequential);
+    bgfx::setViewFrameBuffer(view, BGFX_INVALID_HANDLE);
+    bgfx::setViewRect(view, 0, 0, static_cast<uint16_t>(pw), static_cast<uint16_t>(ph));
+    bgfx::setViewTransform(view, IdentityMatrix, IdentityMatrix);
+    bgfx::setViewClear(view, BGFX_CLEAR_COLOR, 0x000000ffu, 1.0f, 0);
+    const float overlay_config[4] = { 1.0f, 0.0f, 0.0f, 0.0f };
+    bgfx::setUniform(overlay_config_uniform, overlay_config);
+    bgfx::setTransform(model);
+    bgfx::setTexture(0, texture_uniform, PresentTransform.Color, BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+    bgfx::setVertexBuffer(0, quad);
+    // Colour only: the target's alpha is whatever the blended effects and the UI left there, and the
+    // phone's compositor (Lomiri) blends the window with the home screen by that alpha. The clear
+    // above leaves alpha at 1.
+    bgfx::setState(BGFX_STATE_WRITE_RGB);
+    bgfx::submit(view, program);
+}
+
+// Without the present pass: write alpha 1 over the whole window and leave the colour alone, for the
+// same reason as above (the game's blended draws leave alpha below 1).
+void Submit_Opaque_Alpha_Pass(bgfx::ProgramHandle program, bgfx::UniformHandle texture_uniform,
+    bgfx::UniformHandle overlay_config_uniform, const bgfx::VertexLayout &layout, bgfx::TextureHandle white_texture,
+    uint32_t width, uint32_t height)
+{
+    if ((Present_Transform_Active() && bgfx::isValid(PresentTransform.FrameBuffer)) || !bgfx::isValid(program)
+        || !bgfx::isValid(texture_uniform) || !bgfx::isValid(overlay_config_uniform) || !bgfx::isValid(white_texture)
+        || width == 0 || height == 0) {
+        return;
+    }
+    if (!bgfx::isValid(OpaqueAlphaQuad)) {
+        const PresentVertex vertices[6] = {
+            { -1.0f, 1.0f, 0.0f, 0xffffffffu, 0.0f, 0.0f }, { 1.0f, 1.0f, 0.0f, 0xffffffffu, 1.0f, 0.0f },
+            { -1.0f, -1.0f, 0.0f, 0xffffffffu, 0.0f, 1.0f }, { 1.0f, 1.0f, 0.0f, 0xffffffffu, 1.0f, 0.0f },
+            { 1.0f, -1.0f, 0.0f, 0xffffffffu, 1.0f, 1.0f }, { -1.0f, -1.0f, 0.0f, 0xffffffffu, 0.0f, 1.0f },
+        };
+        OpaqueAlphaQuad = bgfx::createVertexBuffer(bgfx::copy(vertices, sizeof(vertices)), layout);
+        if (!bgfx::isValid(OpaqueAlphaQuad)) {
+            return;
+        }
+    }
+    const bgfx::ViewId view = Opaque_Alpha_View_Id();
+    bgfx::setViewName(view, "OpaqueAlpha");
+    bgfx::setViewFrameBuffer(view, BGFX_INVALID_HANDLE);
+    bgfx::setViewRect(view, 0, 0, static_cast<uint16_t>(width), static_cast<uint16_t>(height));
+    bgfx::setViewTransform(view, IdentityMatrix, IdentityMatrix);
+    bgfx::setViewClear(view, BGFX_CLEAR_NONE);
+    const float overlay_config[4] = { 1.0f, 0.0f, 0.0f, 0.0f };
+    bgfx::setUniform(overlay_config_uniform, overlay_config);
+    bgfx::setTransform(IdentityMatrix);
+    bgfx::setTexture(0, texture_uniform, white_texture, BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+    bgfx::setVertexBuffer(0, OpaqueAlphaQuad);
+    bgfx::setState(BGFX_STATE_WRITE_A);
+    bgfx::submit(view, program);
 }
 
 uint16_t Get_Current_Frame_Buffer_Index()
@@ -704,6 +1059,11 @@ void Reset_Frame_State(uint32_t width, uint32_t height)
 
 uint16_t Acquire_View(bgfx::ViewMode::Enum mode, const char *name)
 {
+    // ubuntu-touch: the last two views belong to the present / opaque-alpha passes; a frame that
+    // runs out of views shares the last game view instead of overflowing bgfx's view table.
+    if (NextDynamicViewId >= Present_View_Id()) {
+        NextDynamicViewId = static_cast<uint16_t>(Present_View_Id() - 1u);
+    }
     const uint16_t view_id = NextDynamicViewId++;
     WWPerfMonClass::Record_Scene_View_Allocation();
     bgfx::setViewName(view_id, name);
@@ -924,12 +1284,54 @@ public:
         uint32_t width,
         uint32_t height,
         uint32_t pitch,
-        bgfx::TextureFormat::Enum,
+        bgfx::TextureFormat::Enum format,
         const void *data,
         uint32_t,
         bool yflip) override
     {
-        const bool saved = Write_BGRA_TGA(file_path, width, height, pitch, data, yflip);
+        // ubuntu-touch: OpenGL (ES) reads back RGBA8 and says so; the TGA wants BGRA. An absolute
+        // path is written as it is (test tools ask for e.g. /home/phablet/ggc/ren-live.tga), any
+        // other path goes to the game's user folder as before.
+        bool saved = false;
+        if (file_path != nullptr && file_path[0] == '/' && data != nullptr && width > 0 && height > 0 && pitch >= width * 4u) {
+            FILE *out = std::fopen(file_path, "wb");
+            if (out != nullptr) {
+                uint8_t header[18] = {};
+                header[2] = 2;
+                header[12] = static_cast<uint8_t>(width & 0xffu);
+                header[13] = static_cast<uint8_t>((width >> 8) & 0xffu);
+                header[14] = static_cast<uint8_t>(height & 0xffu);
+                header[15] = static_cast<uint8_t>((height >> 8) & 0xffu);
+                header[16] = 32;
+                header[17] = 8 | 0x20;
+                bool ok = std::fwrite(header, 1, sizeof(header), out) == sizeof(header);
+                std::vector<uint8_t> row(width * 4u);
+                const uint8_t *source = static_cast<const uint8_t *>(data);
+                for (uint32_t y = 0; ok && y < height; ++y) {
+                    const uint8_t *line = source + (yflip ? (height - 1u - y) : y) * pitch;
+                    std::memcpy(row.data(), line, row.size());
+                    if (format == bgfx::TextureFormat::RGBA8) {
+                        for (uint32_t x = 0; x < width; ++x) {
+                            std::swap(row[x * 4u], row[x * 4u + 2u]);
+                        }
+                    }
+                    ok = std::fwrite(row.data(), 1, row.size(), out) == row.size();
+                }
+                saved = (std::fclose(out) == 0) && ok;
+            }
+        } else if (format == bgfx::TextureFormat::RGBA8 && data != nullptr && pitch >= width * 4u) {
+            std::vector<uint8_t> converted(static_cast<size_t>(pitch) * height);
+            std::memcpy(converted.data(), data, converted.size());
+            for (uint32_t y = 0; y < height; ++y) {
+                uint8_t *line = converted.data() + static_cast<size_t>(y) * pitch;
+                for (uint32_t x = 0; x < width; ++x) {
+                    std::swap(line[x * 4u], line[x * 4u + 2u]);
+                }
+            }
+            saved = Write_BGRA_TGA(file_path, width, height, pitch, converted.data(), yflip);
+        } else {
+            saved = Write_BGRA_TGA(file_path, width, height, pitch, data, yflip);
+        }
         WWDEBUG_SAY(("bgfx screenshot %s %ux%u %s\n",
             file_path != nullptr ? file_path : "<null>",
             static_cast<unsigned>(width),
@@ -2172,8 +2574,9 @@ bool BgfxRenderer::Init(void *window_handle, bool lite)
     bgfx::Init init;
     init.callback = &Callback;
     init.platformData = PlatformData;
-    init.resolution.width = Width;
-    init.resolution.height = Height;
+    // ubuntu-touch: the back buffer has the window's size; Width/Height may be the logical size.
+    init.resolution.width = Physical_Back_Buffer_Width(Width);
+    init.resolution.height = Physical_Back_Buffer_Height(Height);
     init.resolution.reset = Get_Reset_Flags();
 
     bool initialized = false;
@@ -2230,6 +2633,7 @@ bool BgfxRenderer::Init(void *window_handle, bool lite)
     }
 
     Set_Current_Render_Target(nullptr);
+    Ensure_Present_Target(Width, Height);
     ActiveWidth = Width;
     ActiveHeight = Height;
     Reset_Frame_State(ActiveWidth, ActiveHeight);
@@ -2274,7 +2678,9 @@ bool BgfxRenderer::Configure_Window(void *window_handle, int width, int height, 
         }
 
         sync_window = fullscreen;
-        if (resize_window && width > 0 && height > 0) {
+        // ubuntu-touch: with a present transform the window's size is the shell's business (a phone
+        // window fills the screen); the game's resolution follows it, not the other way round.
+        if (resize_window && width > 0 && height > 0 && !Present_Transform_Active()) {
             if (!Resize_Window_For_Pixel_Size(window, static_cast<uint32_t>(width), static_cast<uint32_t>(height))) {
                 return false;
             }
@@ -2298,6 +2704,7 @@ void BgfxRenderer::Shutdown()
     Clear_Overlay_Submission_Queue();
     Set_Current_Render_Target(nullptr);
     Destroy_Deferred_Texture_Handles();
+    Destroy_Present_Resources();
     Shutdown_Render_Resources();
     bgfx::shutdown();
     Width = 0;
@@ -2332,7 +2739,8 @@ void BgfxRenderer::Apply_Reset_State()
     Clear_Overlay_Submission_Queue();
     Set_Current_Render_Target(nullptr);
     Destroy_Deferred_Texture_Handles();
-    bgfx::reset(Width, Height, Get_Reset_Flags());
+    bgfx::reset(Physical_Back_Buffer_Width(Width), Physical_Back_Buffer_Height(Height), Get_Reset_Flags());
+    Ensure_Present_Target(Width, Height);
     ActiveWidth = Width;
     ActiveHeight = Height;
     Reset_Frame_State(ActiveWidth, ActiveHeight);
@@ -2467,6 +2875,10 @@ void BgfxRenderer::End_Frame()
 
     Flush_Overlay_Submission_Queue();
     Maybe_Request_Auto_Screenshot();
+    // ubuntu-touch: the present target into the window (rotated / scaled), or alpha 1 without one.
+    Submit_Present_Pass(OverlayProgram, Texture0Uniform, OverlayConfigUniform, OverlayVertexLayout);
+    Submit_Opaque_Alpha_Pass(OverlayProgram, Texture0Uniform, OverlayConfigUniform, OverlayVertexLayout, WhiteTexture,
+        Physical_Back_Buffer_Width(Width), Physical_Back_Buffer_Height(Height));
     bgfx::frame();
     Advance_Geometry_Stream_Frame();
     Clear_Overlay_Submission_Queue();
@@ -2497,7 +2909,8 @@ void BgfxRenderer::Request_Screen_Shot(const char *file_path)
     }
 
     const char *resolved_path = (file_path != nullptr && *file_path != '\0') ? file_path : "ScreenShot.tga";
-    bgfx::requestScreenShot(BGFX_INVALID_HANDLE, resolved_path);
+    // ubuntu-touch: the picture as the player sees it (the present target), not the rotated window.
+    bgfx::requestScreenShot(Get_Present_Frame_Buffer(), resolved_path);
 }
 
 bool BgfxRenderer::Start_Movie_Capture(const char *file_path_base, float frame_rate)
@@ -2664,8 +3077,24 @@ bgfx::UniformHandle BgfxRenderer::Get_Movie_YUV_Config_Uniform()
     return MovieYUVConfigUniform;
 }
 
-bgfx::ProgramHandle BgfxRenderer::Get_Mesh_Program(MeshShaderProgram program, bool skinned)
+bgfx::ProgramHandle BgfxRenderer::Get_Mesh_Program(MeshShaderProgram program, bool skinned, bool alpha_test, bool lite)
 {
+    static const bool discard_always = std::getenv("GGC_MESH_DISCARD_ALWAYS") != nullptr;
+    if (lite) {
+        const bgfx::ProgramHandle light = MeshLitePrograms[program == MeshShaderProgram::MeshTexgen ? 1 : 0]
+            [skinned ? 1 : 0][(alpha_test || discard_always) ? 1 : 0];
+        if (bgfx::isValid(light)) {
+            return light;
+        }
+    }
+    if (!alpha_test && !discard_always) {
+        const bgfx::ProgramHandle opaque = (program == MeshShaderProgram::MeshTexgen)
+            ? (skinned ? MeshSkinTexgenOpaqueProgram : MeshTexgenOpaqueProgram)
+            : (skinned ? MeshSkinOpaqueProgram : MeshOpaqueProgram);
+        if (bgfx::isValid(opaque)) {
+            return opaque;
+        }
+    }
     switch (program) {
     case MeshShaderProgram::Mesh:        return skinned ? MeshSkinProgram : MeshProgram;
     case MeshShaderProgram::MeshTexgen:  return skinned ? MeshSkinTexgenProgram : MeshTexgenProgram;
@@ -3247,7 +3676,10 @@ void Flush_Overlay_Submission_Queue()
             continue;
         }
 
-        const bgfx::FrameBufferHandle frame_buffer = Resolve_Frame_Buffer(queued.FrameBufferTexture);
+        // ubuntu-touch: "the window" is the present target while a present transform is active.
+        const bgfx::FrameBufferHandle frame_buffer = queued.FrameBufferTexture != nullptr
+            ? Resolve_Frame_Buffer(queued.FrameBufferTexture)
+            : Get_Present_Frame_Buffer();
         if (queued.FrameBufferTexture != nullptr && !bgfx::isValid(frame_buffer)) {
             continue;
         }
@@ -3642,14 +4074,17 @@ void BgfxRenderer::Apply_Lighting_Uniforms(
                 scene_ambient[2] = static_cast<float>(ambient_color & 0xffu) / 255.0f;
             }
         }
-        bgfx::setUniform(MeshSceneAmbientUniform, scene_ambient);
-
         float light_pos_type[MaxSubmitLights * 4u] = {};
         float light_dir_spot[MaxSubmitLights * 4u] = {};
         float light_diffuse_range[MaxSubmitLights * 4u] = {};
         float light_ambient_atten[MaxSubmitLights * 4u] = {};
+        // ubuntu-touch: the fragment shader looks at this many light slots (scene_ambient.w) instead of
+        // all 16 for every pixel; the lights are packed from slot 0 (the DX8 fallback below uses the
+        // first four slots, with gaps for lights that are off)
+        std::uint32_t light_slots = 4u;
         if (lighting != nullptr) {
             const std::uint32_t light_count = std::min<std::uint32_t>(lighting->LightCount, MaxSubmitLights);
+            light_slots = light_count;
             for (std::uint32_t i = 0; i < light_count; ++i) {
                 const WW3D::SubmitLightDesc &light = lighting->Lights[i];
                 const size_t off = static_cast<size_t>(i) * 4u;
@@ -3717,6 +4152,8 @@ void BgfxRenderer::Apply_Lighting_Uniforms(
                 light_ambient_atten[off + 3] = attenuation_start;
             }
         }
+        scene_ambient[3] = static_cast<float>(light_slots);
+        bgfx::setUniform(MeshSceneAmbientUniform, scene_ambient);
         bgfx::setUniform(MeshLightPosTypeUniform, light_pos_type, MaxSubmitLights);
         bgfx::setUniform(MeshLightDirSpotUniform, light_dir_spot, MaxSubmitLights);
         bgfx::setUniform(MeshLightDiffuseRangeUniform, light_diffuse_range, MaxSubmitLights);
@@ -3856,6 +4293,19 @@ std::uint32_t BgfxRenderer::Convert_Packed_Color(std::uint32_t argb_color)
 
 namespace
 {
+// ubuntu-touch: GGC_TEXTURE_DEBUG=1 logs the draws that met a texture still loading (the first 400)
+void Note_Texture_Still_Loading(const TextureClass *texture, const char *what)
+{
+    static const bool enabled = std::getenv("GGC_TEXTURE_DEBUG") != nullptr;
+    static unsigned lines = 0;
+    if (!enabled || lines >= 400) {
+        return;
+    }
+    ++lines;
+    std::fprintf(stderr, "[tex] frame %u: '%s' still loading: %s\n", WW3D::Get_Frame_Count(),
+        texture->Get_Texture_Name().Peek_Buffer(), what);
+}
+
 bgfx::TextureHandle Resolve_Texture_Handle(TextureClass *texture)
 {
     if (texture == nullptr) {
@@ -3864,6 +4314,7 @@ bgfx::TextureHandle Resolve_Texture_Handle(TextureClass *texture)
 
     if (!texture->Is_Initialized()) {
         TextureLoader::Request_Background_Loading(texture);
+        Note_Texture_Still_Loading(texture, "drawn white");
         return BgfxRenderer::Get_White_Texture();
     }
 
@@ -4063,6 +4514,12 @@ void Apply_Fog_Uniforms(const WW3D::FixedFunctionStateDesc *render_state)
     bgfx::setUniform(BgfxRenderer::Get_Fog_Color_Uniform(), fog_color);
 }
 
+// ubuntu-touch: GPU cost experiments, set from the live test feed ("diag <flags>", ggcphone.cpp):
+// 1 skip alpha-tested draws, 2 skip skinned draws, 4 white textures, 8 skip blended draws,
+// 16 no alpha test (discard) anywhere, 32 skip draws with a second texture, 64 the full programs for
+// every draw (no light programs), 128 skip the other opaque draws
+unsigned GgcDiagFlags = 0;
+
 bool Submit_Classified_Draw_Internal(
     const VertexBufferClass &vertex_buffer,
     unsigned vertex_buffer_offset,
@@ -4092,6 +4549,44 @@ bool Submit_Classified_Draw_Internal(
     }
 
     const bool alpha_test_enabled = classification.frag_config[2] >= 0.0f;
+    if (GgcDiagFlags != 0 && !shadow_only) {
+        const bool diag_blended =
+            shader.Get_Src_Blend_Func() != ShaderClass::SRCBLEND_ONE ||
+            shader.Get_Dst_Blend_Func() != ShaderClass::DSTBLEND_ZERO;
+        const bool diag_skinned = BgfxRenderer::Is_Skinned_Vertex_Format(vertex_buffer.Vertex_Format_Info().Get_Vertex_Format());
+        const bool diag_two_textures = textures != nullptr && textures[1] != nullptr;
+        if (((GgcDiagFlags & 1u) && alpha_test_enabled)
+            || ((GgcDiagFlags & 2u) && diag_skinned)
+            || ((GgcDiagFlags & 8u) && diag_blended)
+            || ((GgcDiagFlags & 32u) && diag_two_textures)
+            || ((GgcDiagFlags & 128u) && !diag_blended && !alpha_test_enabled && !diag_skinned)) {
+            return true;
+        }
+    }
+    // ubuntu-touch: a texture is loaded on its first use, in the background, and is there a frame or two
+    // later; until then Resolve_Texture_Handle stands in white. On a blended or alpha-tested material
+    // (muzzle flashes, smoke, sparks, foliage, fences) that was a white rectangle for a frame, so such a
+    // draw now waits for its textures: it is left out until they are there. Opaque surfaces keep the
+    // white stand-in (left out, they would open a hole onto whatever is behind them).
+    if (textures != nullptr) {
+        const bool blended =
+            shader.Get_Src_Blend_Func() != ShaderClass::SRCBLEND_ONE ||
+            shader.Get_Dst_Blend_Func() != ShaderClass::DSTBLEND_ZERO;
+        if (blended || alpha_test_enabled) {
+            bool still_loading = false;
+            for (int stage = 0; stage < 2; ++stage) {
+                TextureClass *texture = textures[stage];
+                if (texture != nullptr && !texture->Is_Initialized()) {
+                    TextureLoader::Request_Background_Loading(texture);
+                    Note_Texture_Still_Loading(texture, blended ? "blended draw left out" : "alpha-tested draw left out");
+                    still_loading = true;
+                }
+            }
+            if (still_loading) {
+                return true;
+            }
+        }
+    }
     const bool blend_blocks_shadow_cast =
         shader.Get_Dst_Blend_Func() != ShaderClass::DSTBLEND_ZERO && !alpha_test_enabled;
     if (!ShadowMapManager::Is_Enabled() || blend_blocks_shadow_cast) {
@@ -4148,12 +4643,51 @@ bool Submit_Classified_Draw_Internal(
     WWPerfMonClass::Record_Submitted_Vertex_Count(vertex_count);
     WWPerfMonClass::Record_Submitted_Index_Count(submitted_index_count);
     WWPerfMonClass::Record_Buffer_Submit(use_direct_vertex_buffer, use_direct_index_buffer);
+    if (TheDrawProfile.On()) {
+        const int type = static_cast<int>(vertex_buffer_type) & 3;
+        ++TheDrawProfile.draws[type][use_direct_vertex_buffer ? 1 : 0];
+        if (!use_direct_vertex_buffer) {
+            TheDrawProfile.streamBytes[type] += uint64_t(vertex_count) * layout.getStride();
+        }
+        if (shadow_only) {
+            ++TheDrawProfile.shadowOnly;
+        }
+    }
 
     bgfx::DynamicVertexBufferHandle stream_vertex_buffer = BGFX_INVALID_HANDLE;
     bgfx::DynamicIndexBufferHandle stream_index_buffer = BGFX_INVALID_HANDLE;
     uint32_t stream_first_vertex = 0;
     uint32_t stream_first_index = 0;
-    if (!use_direct_vertex_buffer) {
+    if (!use_direct_vertex_buffer && vertex_buffer_type == BUFFER_TYPE_DYNAMIC_RENDER) {
+        // the whole dynamic buffer, once per frame (see StreamCopy)
+        const RenderVertexBufferClass &dynamic_buffer = static_cast<const RenderVertexBufferClass &>(vertex_buffer);
+        const uint32_t range_start = vertex_buffer_offset + index_base_offset + min_vertex_index;
+        const StreamCopy *copy = nullptr;
+        for (const StreamCopy &candidate : StreamCopies) {
+            if (candidate.Serial == dynamic_buffer.Get_Serial() && candidate.LayoutHash == layout.m_hash) {
+                copy = &candidate;
+                break;
+            }
+        }
+        if (copy == nullptr) {
+            const uint32_t whole = dynamic_buffer.Get_Vertex_Count();
+            StreamCopy added = { dynamic_buffer.Get_Serial(), layout.m_hash, BGFX_INVALID_HANDLE, 0, whole };
+            added.Handle = Allocate_Stream_Vertices(layout, whole, added.FirstVertex);
+            if (!bgfx::isValid(added.Handle)) {
+                return false;
+            }
+            const bgfx::Memory *vertex_memory = bgfx::alloc(whole * layout.getStride());
+            Build_Submission_Vertices(vertex_memory->data, vertex_buffer, 0, 0, 0, static_cast<unsigned short>(whole));
+            bgfx::update(added.Handle, added.FirstVertex, vertex_memory);
+            StreamCopies.push_back(added);
+            copy = &StreamCopies.back();
+        }
+        if (range_start + vertex_count > copy->VertexCount) {
+            return false;
+        }
+        stream_vertex_buffer = copy->Handle;
+        stream_first_vertex = copy->FirstVertex + range_start;
+    } else if (!use_direct_vertex_buffer) {
         stream_vertex_buffer = Allocate_Stream_Vertices(layout, vertex_count, stream_first_vertex);
         if (!bgfx::isValid(stream_vertex_buffer)) {
             return false;
@@ -4242,10 +4776,13 @@ bool Submit_Classified_Draw_Internal(
             bgfx::setIndexBuffer(stream_index_buffer, stream_first_index, submitted_index_count);
         }
 
+        const bool diag_white = (GgcDiagFlags & 4u) != 0;
         bgfx::setTexture(0, BgfxRenderer::Get_Texture0_Uniform(),
-            Resolve_Texture_Handle(stage0_texture), Resolve_Sampler_Flags(stage0_texture, 0));
+            diag_white ? BgfxRenderer::Get_White_Texture() : Resolve_Texture_Handle(stage0_texture),
+            Resolve_Sampler_Flags(stage0_texture, 0));
         bgfx::setTexture(1, BgfxRenderer::Get_Texture1_Uniform(),
-            Resolve_Texture_Handle(stage1_texture), Resolve_Sampler_Flags(stage1_texture, 1));
+            diag_white ? BgfxRenderer::Get_White_Texture() : Resolve_Texture_Handle(stage1_texture),
+            Resolve_Sampler_Flags(stage1_texture, 1));
         bgfx::setUniform(BgfxRenderer::Get_Frag_Config_Uniform(), classification.frag_config);
 
         float frag_config2_copy[4];
@@ -4274,7 +4811,18 @@ bool Submit_Classified_Draw_Internal(
             shader,
             cull_mode != 0x12345678u ? cull_mode : D3DCULL_CW,
             Resolve_Primitive_State(fill_mode));
-        bgfx::submit(view_id, BgfxRenderer::Get_Mesh_Program(classification.program, skinned));
+        // ubuntu-touch: a light program (lighting per vertex) unless the draw receives shadows or its
+        // stage 0 is a bump map (BUMPENVMAP, BUMPENVMAPLUMINANCE, DOTPRODUCT3: only fs_mesh does those).
+        // GGC_MESH_LITE=0, or "diag 64" from the live test feed: the full programs for every draw.
+        static const bool lite_allowed = []() {
+            const char *value = std::getenv("GGC_MESH_LITE");
+            return value == nullptr || value[0] != '0';
+        }();
+        const bool lite = lite_allowed && (GgcDiagFlags & 64u) == 0
+            && !(ShadowMapManager::Is_Enabled() && receive_shadows)
+            && classification.frag_config[0] < 8.5f;
+        bgfx::submit(view_id, BgfxRenderer::Get_Mesh_Program(classification.program, skinned,
+            classification.frag_config[2] >= 0.0f && (GgcDiagFlags & 16u) == 0, lite));
     }
 
     // Shadow cast pass
@@ -4580,6 +5128,32 @@ bool BgfxRenderer::Init_Render_Resources()
         MeshSkinProgram = Load_Program("vs_mesh_skin", "fs_mesh");
     if (!bgfx::isValid(MeshSkinTexgenProgram))
         MeshSkinTexgenProgram = Load_Program("vs_mesh_texgen_skin", "fs_mesh");
+    // without the alpha test (missing shader: the programs above serve every draw)
+    if (!bgfx::isValid(MeshOpaqueProgram))
+        MeshOpaqueProgram = Load_Program("vs_mesh", "fs_mesh_opaque");
+    if (!bgfx::isValid(MeshTexgenOpaqueProgram))
+        MeshTexgenOpaqueProgram = Load_Program("vs_mesh_texgen", "fs_mesh_opaque");
+    if (!bgfx::isValid(MeshSkinOpaqueProgram))
+        MeshSkinOpaqueProgram = Load_Program("vs_mesh_skin", "fs_mesh_opaque");
+    if (!bgfx::isValid(MeshSkinTexgenOpaqueProgram))
+        MeshSkinTexgenOpaqueProgram = Load_Program("vs_mesh_texgen_skin", "fs_mesh_opaque");
+    // the light programs (missing shaders: the full programs above serve every draw)
+    {
+        static const char *const lite_vertex_shaders[2][2] = {
+            {"vs_mesh_lite", "vs_mesh_skin_lite"},
+            {"vs_mesh_texgen_lite", "vs_mesh_texgen_skin_lite"}};
+        for (int texgen = 0; texgen < 2; ++texgen) {
+            for (int skinned = 0; skinned < 2; ++skinned) {
+                for (int alpha_test = 0; alpha_test < 2; ++alpha_test) {
+                    bgfx::ProgramHandle &light = MeshLitePrograms[texgen][skinned][alpha_test];
+                    if (!bgfx::isValid(light)) {
+                        light = Load_Program(lite_vertex_shaders[texgen][skinned],
+                            alpha_test ? "fs_mesh_lite" : "fs_mesh_lite_opaque");
+                    }
+                }
+            }
+        }
+    }
 
     // Initialize shadow map system
     const bool shadow_resources_ready =
@@ -4617,6 +5191,17 @@ void BgfxRenderer::Shutdown_Render_Resources()
     SkinPaletteEntries.clear();
     NextSkinPaletteRow = 0;
 
+    for (auto &by_texgen : MeshLitePrograms) {
+        for (auto &by_skinning : by_texgen) {
+            for (bgfx::ProgramHandle &light : by_skinning) {
+                Destroy_Program(light);
+            }
+        }
+    }
+    Destroy_Program(MeshSkinTexgenOpaqueProgram);
+    Destroy_Program(MeshSkinOpaqueProgram);
+    Destroy_Program(MeshTexgenOpaqueProgram);
+    Destroy_Program(MeshOpaqueProgram);
     Destroy_Program(MeshSkinTexgenProgram);
     Destroy_Program(MeshSkinProgram);
     Destroy_Program(MeshTexgenProgram);
@@ -4771,6 +5356,20 @@ bool BgfxRenderer::Query_Drawable_Size(void *window_handle, uint32_t &width, uin
         return false;
     }
 
+    // ubuntu-touch: the back buffer keeps the window's pixel size; the game renders and lays out
+    // at the logical size of the present transform (rotated and/or scaled), see presentrotation.h.
+    PresentTransform.PhysicalWidth = static_cast<uint32_t>(pixel_width);
+    PresentTransform.PhysicalHeight = static_cast<uint32_t>(pixel_height);
+    if (Present_Transform_Active()) {
+        int logical_width = 0;
+        int logical_height = 0;
+        GgcPresentRotation::LogicalSize(pixel_width, pixel_height, logical_width, logical_height);
+        if (logical_width > 0 && logical_height > 0) {
+            pixel_width = logical_width;
+            pixel_height = logical_height;
+        }
+    }
+
     width = static_cast<uint32_t>(pixel_width);
     height = static_cast<uint32_t>(pixel_height);
     return true;
@@ -4852,4 +5451,10 @@ bgfx::ShaderHandle BgfxRenderer::Load_Shader(const char *shader_name)
     const bgfx::Memory *shader_memory = bgfx::copy(shader_data, static_cast<uint32_t>(shader_size));
     SDL_free(shader_data);
     return bgfx::createShader(shader_memory);
+}
+
+// ubuntu-touch: the live test feed's "diag <flags>" (ggcphone.cpp), see GgcDiagFlags
+void Bgfx_Set_Diag_Flags(unsigned flags)
+{
+    GgcDiagFlags = flags;
 }

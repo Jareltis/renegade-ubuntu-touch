@@ -204,12 +204,33 @@ ListCtrlClass::Create_Control_Renderer (void)
 
 ////////////////////////////////////////////////////////////////
 //
+//	Use_Current_Fonts
+//
+//	ubuntu-touch: after a change of the screen resolution or the text size the style manager has new
+// fonts, and the renderers here still hold the old ones until a StyleMgrClass::Render_* call swaps
+// them. Text measured before that (the header height, the underline under each column title) came
+// out in the old size: EVA's column titles had underlines of the wrong length after a change.
+//
+////////////////////////////////////////////////////////////////
+void
+ListCtrlClass::Use_Current_Fonts (void)
+{
+	StyleMgrClass::Use_Current_Font (&HeaderRenderer);
+	StyleMgrClass::Use_Current_Font (&TextRenderer);
+	return ;
+}
+
+
+////////////////////////////////////////////////////////////////
+//
 //	Create_Text_Renderers
 //
 ////////////////////////////////////////////////////////////////
 void
 ListCtrlClass::Create_Text_Renderers (void)
 {
+	Use_Current_Fonts ();
+
 	//
 	//	Configure the text renderers
 	//
@@ -527,6 +548,7 @@ ListCtrlClass::Default_Sort_Callback (ListCtrlClass *list_ctrl, int item_index1,
 void
 ListCtrlClass::Update_Client_Rect (void)
 {
+	Use_Current_Fonts ();
 	Vector2 header_size = HeaderRenderer.Get_Text_Extents (L"W");
 
 	//

@@ -11,6 +11,177 @@
 #include <bx/mutex.h>
 
 #include "topology.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <atomic>
+
+namespace bgfx
+{
+	// ubuntu-touch: where the render thread spends a frame (GGC_BGFX_PROFILE=1): flip (swap, waits for
+	// the GPU), waiting for the main thread, pre commands (buffer and texture updates), submit (the draw
+	// calls), post commands. Averages per frame on stderr every two seconds.
+	struct GgcRenderProfile
+	{
+		int enabled = -1;
+		uint64_t flip = 0, wait = 0, pre = 0, submit = 0, post = 0;
+		uint32_t frames = 0;
+		uint32_t vbUpdates = 0, ibUpdates = 0, texUpdates = 0;
+		uint64_t vbBytes = 0, ibBytes = 0;
+		uint64_t lastReport = 0;
+
+		bool on()
+		{
+			if (enabled < 0)
+			{
+				const char* value = getenv("GGC_BGFX_PROFILE");
+				enabled = (value != NULL && value[0] >= '1') ? 1 : 0;
+			}
+			return enabled != 0;
+		}
+
+		void report()
+		{
+			const uint64_t now = bx::getHPCounter();
+			const double freq = double(bx::getHPFrequency() );
+			if (0 == lastReport)
+			{
+				lastReport = now;
+				return;
+			}
+			if (double(now - lastReport) < 2.0 * freq || 0 == frames)
+			{
+				return;
+			}
+			const double ms = 1000.0 / freq / double(frames);
+			fprintf(stderr, "[bgfx] per frame (%u frames): flip %.1f ms, wait for main %.1f, pre %.1f, submit %.1f, post %.1f;"
+				" updates vb %.0f (%.0f KB) ib %.0f (%.0f KB) tex %.1f; views %.1f, framebuffer changes %.1f, clears %.1f, draws %.0f; gpu tail %.1f ms\n"
+				, frames
+				, double(flip) * ms, double(wait) * ms, double(pre) * ms, double(submit) * ms, double(post) * ms
+				, double(vbUpdates) / frames, double(vbBytes) / 1024.0 / frames
+				, double(ibUpdates) / frames, double(ibBytes) / 1024.0 / frames
+				, double(texUpdates) / frames
+				, double(g_ggcViewChanges) / frames, double(g_ggcFrameBufferChanges) / frames
+				, double(g_ggcClears) / frames, double(g_ggcDraws) / frames
+				, double(g_ggcGpuTail) * ms
+				);
+			if (3 <= ggcProfileLevel() )
+			{
+				// the views by their GPU time, most first
+				uint16_t order[BGFX_CONFIG_MAX_VIEWS];
+				uint32_t count = 0;
+				for (uint32_t ii = 0; ii < BGFX_CONFIG_MAX_VIEWS; ++ii)
+				{
+					if (0 != g_ggcViewGpu[ii] || 0 != g_ggcViewDrawCount[ii])
+					{
+						uint32_t pos = count++;
+						while (0 < pos && g_ggcViewGpu[order[pos - 1] ] < g_ggcViewGpu[ii])
+						{
+							order[pos] = order[pos - 1];
+							--pos;
+						}
+						order[pos] = uint16_t(ii);
+					}
+				}
+				fprintf(stderr, "[bgfx views] per frame, GPU time first:");
+				for (uint32_t ii = 0; ii < count && ii < 14; ++ii)
+				{
+					const uint16_t vv = order[ii];
+					fprintf(stderr, " %u '%s' gpu %.1f cpu %.1f ms %.0f draws %.1fk prims;"
+						, vv
+						, NULL != g_ggcViewName[vv] ? g_ggcViewName[vv] : ""
+						, double(g_ggcViewGpu[vv]) * ms
+						, double(g_ggcViewCpu[vv]) * ms
+						, double(g_ggcViewDrawCount[vv]) / frames
+						, double(g_ggcViewPrims[vv]) / 1000.0 / frames
+						);
+				}
+				fprintf(stderr, "\n");
+				bx::memSet(g_ggcViewGpu, 0, sizeof(g_ggcViewGpu) );
+				bx::memSet(g_ggcViewCpu, 0, sizeof(g_ggcViewCpu) );
+				bx::memSet(g_ggcViewDrawCount, 0, sizeof(g_ggcViewDrawCount) );
+				bx::memSet(g_ggcViewPrims, 0, sizeof(g_ggcViewPrims) );
+			}
+			g_ggcViewChanges = g_ggcFrameBufferChanges = g_ggcClears = g_ggcDraws = 0;
+			g_ggcGpuTail = 0;
+			flip = wait = pre = submit = post = 0;
+			frames = vbUpdates = ibUpdates = texUpdates = 0;
+			vbBytes = ibBytes = 0;
+			lastReport = now;
+		}
+	};
+	static GgcRenderProfile s_ggcProfile;
+
+	uint64_t g_ggcGpuTail = 0;
+	uint64_t g_ggcViewGpu[BGFX_CONFIG_MAX_VIEWS] = {};
+	uint64_t g_ggcViewCpu[BGFX_CONFIG_MAX_VIEWS] = {};
+	uint32_t g_ggcViewDrawCount[BGFX_CONFIG_MAX_VIEWS] = {};
+	uint64_t g_ggcViewPrims[BGFX_CONFIG_MAX_VIEWS] = {};
+	const char* g_ggcViewName[BGFX_CONFIG_MAX_VIEWS] = {};
+
+	int ggcProfileLevel()
+	{
+		static int level = -1;
+		if (level < 0)
+		{
+			const char* value = getenv("GGC_BGFX_PROFILE");
+			level = (value != NULL) ? atoi(value) : 0;
+		}
+		return level;
+	}
+
+	static std::atomic<int> s_ggcGpuSyncMode(-1);
+
+	int ggcGpuSyncMode()
+	{
+		int mode = s_ggcGpuSyncMode.load(std::memory_order_relaxed);
+		if (mode < 0)
+		{
+			const char* value = getenv("GGC_GPU_SYNC");
+			// default 3: a flush at the end of each frame is free and keeps the phone's GPU clock up
+			mode = (value != NULL) ? atoi(value) : 3;
+			if (mode < 0 || mode > 3)
+			{
+				mode = 0;
+			}
+			int unset = -1;
+			s_ggcGpuSyncMode.compare_exchange_strong(unset, mode);
+			mode = s_ggcGpuSyncMode.load(std::memory_order_relaxed);
+		}
+		return mode;
+	}
+
+	void ggcSetGpuSyncMode(int mode)
+	{
+		s_ggcGpuSyncMode.store( (mode < 0 || mode > 3) ? 0 : mode, std::memory_order_relaxed);
+	}
+
+	// -1 until first asked: then GGC_PRESENT_THREAD (1 = on)
+	static std::atomic<int> s_ggcPresentThread(-1);
+
+	bool ggcPresentThreadWanted()
+	{
+		int wanted = s_ggcPresentThread.load(std::memory_order_relaxed);
+		if (wanted < 0)
+		{
+			const char* value = getenv("GGC_PRESENT_THREAD");
+			wanted = (NULL != value && '1' == value[0]) ? 1 : 0;
+			int unset = -1;
+			s_ggcPresentThread.compare_exchange_strong(unset, wanted);
+			wanted = s_ggcPresentThread.load(std::memory_order_relaxed);
+		}
+		return 0 != wanted;
+	}
+
+	void ggcSetPresentThread(bool on)
+	{
+		s_ggcPresentThread.store(on ? 1 : 0, std::memory_order_relaxed);
+	}
+
+	uint32_t g_ggcViewChanges = 0;
+	uint32_t g_ggcFrameBufferChanges = 0;
+	uint32_t g_ggcClears = 0;
+	uint32_t g_ggcDraws = 0;
+} // namespace bgfx
 
 #if BX_PLATFORM_OSX || BX_PLATFORM_IOS || BX_PLATFORM_VISIONOS
 #	include <objc/message.h>
@@ -2585,6 +2756,9 @@ namespace bgfx
 		NSAutoreleasePoolScope pool;
 #endif // BX_PLATFORM_OSX || BX_PLATFORM_IOS || BX_PLATFORM_VISIONOS
 
+		const bool ggcProfile = s_ggcProfile.on();
+		uint64_t ggcT0 = ggcProfile ? bx::getHPCounter() : 0;
+
 		if (!m_flipAfterRender)
 		{
 			if (!m_render->m_flush)
@@ -2594,12 +2768,16 @@ namespace bgfx
 			}
 		}
 
+		if (ggcProfile) { const uint64_t t = bx::getHPCounter(); s_ggcProfile.flip += t - ggcT0; ggcT0 = t; }
+
 		if (apiSemWait(_msecs) )
 		{
+			if (ggcProfile) { const uint64_t t = bx::getHPCounter(); s_ggcProfile.wait += t - ggcT0; ggcT0 = t; }
 			{
 				BGFX_PROFILER_SCOPE("bgfx/Exec commands pre", kColorResource);
 				rendererExecCommands(m_render->m_cmdPre);
 			}
+			if (ggcProfile) { const uint64_t t = bx::getHPCounter(); s_ggcProfile.pre += t - ggcT0; ggcT0 = t; }
 
 			if (m_rendererInitialized)
 			{
@@ -2608,6 +2786,7 @@ namespace bgfx
 					m_renderCtx->submit(m_render, m_clearQuad, m_textVideoMemBlitter);
 					m_flipped = false;
 				}
+				if (ggcProfile) { const uint64_t t = bx::getHPCounter(); s_ggcProfile.submit += t - ggcT0; ggcT0 = t; }
 
 				{
 					BGFX_PROFILER_SCOPE("bgfx/Screenshot", kColorResource);
@@ -2622,6 +2801,13 @@ namespace bgfx
 			{
 				BGFX_PROFILER_SCOPE("bgfx/Exec commands post", kColorResource);
 				rendererExecCommands(m_render->m_cmdPost);
+			}
+			if (ggcProfile)
+			{
+				const uint64_t t = bx::getHPCounter();
+				s_ggcProfile.post += t - ggcT0;
+				++s_ggcProfile.frames;
+				s_ggcProfile.report();
 			}
 
 			renderSemPost();
@@ -2721,6 +2907,7 @@ namespace bgfx
 				_cmdbuf.read(mem);
 
 				m_renderCtx->updateTexture(handle, side, mip, rect, zz, depth, pitch, mem);
+				++s_ggcProfile.texUpdates;
 
 				release(mem);
 			}
@@ -3207,6 +3394,8 @@ namespace bgfx
 					_cmdbuf.read(mem);
 
 					m_renderCtx->updateDynamicIndexBuffer(handle, offset, size, mem);
+					++s_ggcProfile.ibUpdates;
+					s_ggcProfile.ibBytes += size;
 
 					release(mem);
 				}
@@ -3257,6 +3446,8 @@ namespace bgfx
 					_cmdbuf.read(mem);
 
 					m_renderCtx->updateDynamicVertexBuffer(handle, offset, size, mem);
+					++s_ggcProfile.vbUpdates;
+					s_ggcProfile.vbBytes += size;
 
 					release(mem);
 				}

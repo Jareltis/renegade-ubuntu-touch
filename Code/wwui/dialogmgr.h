@@ -179,6 +179,13 @@ public:
 	//
 	static int	Get_Dialog_Count (void)	{ return DialogList.Count (); }
 
+	//
+	//	ubuntu-touch: typing from the phone's on-screen keyboard (Combat/screenkeyboard.cpp), the same
+	//	way a physical keyboard's keys and text arrive.
+	//
+	static void		Inject_Key (uint32_t key_id)					{ On_Key_Down (key_id, 0); On_Key_Up (key_id); }
+	static void		Inject_Unicode_Char (WCHAR unicode)			{ On_Unicode_Char (unicode); }
+
 private:
 
 	////////////////////////////////////////////////////////////////

@@ -122,11 +122,24 @@ public:
 	static void				Shutdown (void);
 
 	//
+	//	ubuntu-touch: the phone's text size. Fonts below 16 pt are made this many times bigger (1..3;
+	// the default comes from GGC_FONT_SCALE). A change takes effect with the next frame: the dialog
+	// manager and the HUD reload the fonts and lay their text out again when the serial changes.
+	//
+	static void				Set_Phone_Font_Scale (float scale);
+	static float			Get_Phone_Font_Scale (void);
+	static float			Get_Default_Phone_Font_Scale (void);
+	static int				Get_Font_Configuration_Serial (void);
+
+	//
 	//	Font methods
 	//
 	static FontCharsClass *			Get_Font (FONT_STYLE style);
 	static FontCharsClass *			Peek_Font (FONT_STYLE style)	{ return Fonts[style]; }
 	static void							Assign_Font (Render2DSentenceClass *renderer, FONT_STYLE style);
+	// ubuntu-touch: a renderer still holding a font of an earlier resolution or text size gets the
+	// current font of the same style (controls assign their font once, when they are made)
+	static void							Use_Current_Font (Render2DSentenceClass *renderer);
 
 	//
 	//	Sound methods

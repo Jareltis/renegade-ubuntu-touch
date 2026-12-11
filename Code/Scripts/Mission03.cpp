@@ -40,6 +40,7 @@
 #include <string.h>
 #include <stdio.h>
 #include "Mission3.h"
+#include "scriptpointerparam.h"
 
 DECLARE_SCRIPT(M03_Objective_Controller, "")  //1100004
 {
@@ -3090,7 +3091,7 @@ DECLARE_SCRIPT(M03_Commando_Script, "Controller_ID:int")
 	{
 		if (type == 3000)
 		{
-			int *occupied = (int *)param;
+			int *occupied = ScriptPointerParam::Decode<int>(param);	// ubuntu-touch: 64-bit pointers
 			if (occupied != NULL)
 			{
 				(*occupied) = has_escort ? 1 : 0;
@@ -3577,7 +3578,8 @@ DECLARE_SCRIPT(M03_Chinook_Spawned_Soldier_GDI, "Area:int, Send_Type_When_Killed
 	void Poked(GameObject * obj, GameObject * poker)
 	{
 		int has_escort = 1;
-		Commands->Send_Custom_Event(obj, poker, 3000, (int)&has_escort);
+		// ubuntu-touch: the reply's address through ScriptPointerParam (64-bit pointers)
+		Commands->Send_Custom_Event(obj, poker, 3000, ScriptPointerParam::Encode(&has_escort));
 		if (has_escort == 1)
 		{
 
@@ -4480,10 +4482,15 @@ DECLARE_SCRIPT(M03_Reinforce_Area, "")
 	
 	void Custom(GameObject * obj, int type, int param, GameObject * sender)
 	{
+		// ubuntu-touch: the reply's address comes through ScriptPointerParam (a 64-bit pointer does
+		// not fit the int parameter)
 		if (type == 5000)
 		{
-			int *area = (int *)param;
-			if (beach_active)
+			int *area = ScriptPointerParam::Decode<int>(param);
+			if (area == NULL)
+			{
+			}
+			else if (beach_active)
 			{
 				*area = 0;
 			}
@@ -4502,8 +4509,11 @@ DECLARE_SCRIPT(M03_Reinforce_Area, "")
 		}
 		if (type == 6300)
 		{
-			int *target_count = (int *)param;
-			if (beach_active)
+			int *target_count = ScriptPointerParam::Decode<int>(param);
+			if (target_count == NULL)
+			{
+			}
+			else if (beach_active)
 			{
 				*target_count = target_killed[0];
 			}
@@ -4687,7 +4697,7 @@ DECLARE_SCRIPT(M03_Chinook_ParaDrop, "Preset:string")
 
 		dead = false;
 		out = 0;
-		char params[10];
+		char params[16];	// ubuntu-touch: room for any int and its NUL (IDs have 10 digits)
 		sprintf(params, "%d", Commands->Get_ID(obj));
 		Commands->Attach_Script(chinook, "M03_Reinforcement_Chinook", params);
 
@@ -5853,8 +5863,9 @@ DECLARE_SCRIPT(M03_Area_Troop_Counter, "")
 		{
 			int area = -1;
 			int target_count = -1;
-			Commands->Send_Custom_Event(obj, obj, 5000, (int)&area);
-			Commands->Send_Custom_Event(obj, obj, 6300, (int)&target_count);
+			// ubuntu-touch: the reply's address through ScriptPointerParam (64-bit pointers)
+			Commands->Send_Custom_Event(obj, obj, 5000, ScriptPointerParam::Encode(&area));
+			Commands->Send_Custom_Event(obj, obj, 6300, ScriptPointerParam::Encode(&target_count));
 			if (area >= 0 && area <= 2)
 			{
 				area_count[area]--;

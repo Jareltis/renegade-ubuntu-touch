@@ -150,6 +150,17 @@ set(BGFX_DIR "${RENEGADE_BGFX_CMAKE_SOURCE_ROOT}/bgfx" CACHE STRING "Location of
 
 add_subdirectory("${bgfx_cmake_SOURCE_DIR}" "${bgfx_cmake_BINARY_DIR}")
 
+# ubuntu-touch: OpenGL ES renderer for phones. bgfx builds only one GL flavour at a time, so this
+# swaps desktop GL (and Vulkan, which such phones do not expose to Linux programs) for OpenGL ES 3.0,
+# created through EGL (Wayland). The shaders are then compiled as ESSL 3.00 (see RenegadeBgfxShaders).
+if(RENEGADE_BGFX_GLES)
+    target_compile_definitions(bgfx PRIVATE
+        BGFX_CONFIG_RENDERER_OPENGL=0
+        BGFX_CONFIG_RENDERER_OPENGLES=30
+        BGFX_CONFIG_RENDERER_VULKAN=0
+        BGFX_CONFIG_RENDERER_WEBGPU=0)
+endif()
+
 if(NOT BGFX_BUILD_TOOLS_TEXTURE AND TARGET bimg_encode)
     set_target_properties(bimg_encode PROPERTIES
         EXCLUDE_FROM_ALL TRUE
@@ -169,6 +180,9 @@ add_subdirectory(Code)
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 configure_file(user-data-transfer.html bin/user-data-transfer.html COPYONLY)
+# ubuntu-touch: the staging below copies the whole game (1.4 GB) on every build. With
+# RENEGADE_STAGE_ASSETS=OFF the asset root is prepared separately (ubuntu-touch/tools/prepare-assets.sh).
+if(RENEGADE_STAGE_ASSETS)
 add_custom_target(renegade_assets ALL
     COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/cmake/stage_game_assets.py"
         --data "${RENEGADE_GAME_DATA_ROOT}"
@@ -181,3 +195,4 @@ add_custom_target(renegade_assets ALL
 )
 add_dependencies(Commando renegade_assets)
 add_dependencies(CommandoDedicated renegade_assets)
+endif()

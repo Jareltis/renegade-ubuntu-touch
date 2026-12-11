@@ -40,10 +40,15 @@ bool MainMenuDialogClass::Animated = false;
 #if defined(FREEDEDICATEDSERVER)
 bool CNCPurchaseMainMenuClass::SecretsEnabled = false;
 #endif
+// ubuntu-touch: the client builds the real LAN lobby, connection, chat-text and radio-command code
+// (CMakeLists.txt: COMMANDO_CLIENT_MENU_SOURCES); these stubs stay for the dedicated server only.
+#if defined(FREEDEDICATEDSERVER)
 float RadioCommandDisplayClass::DisplayTimer = 0.0f;
 bool RadioCommandDisplayClass::IsDisplayed = false;
 TextWindowClass *RadioCommandDisplayClass::TextWindow = nullptr;
 TextDisplayGameModeClass *TextDisplayGameModeClass::Instance = nullptr;
+#endif
+
 
 #if defined(FREEDEDICATEDSERVER)
 const char *VALUE_NAME_DYN_LOD = "Dynamic_LOD_Budget";
@@ -53,6 +58,8 @@ const char *VALUE_NAME_TEXTURE_RES = "Texture_Resolution";
 const char *VALUE_NAME_PARTICLE_DETAIL = "Particle_Detail";
 #endif
 
+// ubuntu-touch: dedicated server only, see above.
+#if defined(FREEDEDICATEDSERVER)
 int DlgMpChangeLanNickname::DialogCount = 0;
 int cClientPingManager::PingNumber = 0;
 uint32_t cClientPingManager::TimeSentMs = 0;
@@ -61,6 +68,8 @@ uint32_t cClientPingManager::AvgRoundTripPingMs = 0;
 bool cClientPingManager::IsAwaitingResponse = false;
 uint32_t cClientPingManager::RoundTripPingSamplesMs[cClientPingManager::MAX_SAMPLES] = {};
 SList<cGameChannel> cGameChannelList::ChanList;
+#endif
+
 
 bool CDVerifyClass::Get_CD_Path(StringClass &drive_path)
 {
@@ -90,6 +99,8 @@ bool DlgMsgBox::DoDialog(int, int, DlgMsgBox::Type, Observer<DlgMsgBoxEvent> *, 
 }
 #endif
 
+// ubuntu-touch: dedicated server only, see above.
+#if defined(FREEDEDICATEDSERVER)
 bool DlgMPConnectionRefused::DoDialog(const WCHAR *, bool)
 {
     return false;
@@ -157,6 +168,8 @@ void DlgMpChangeLanNickname::On_EditCtrl_Change(EditCtrlClass *, int)
 void DlgMpChangeLanNickname::On_EditCtrl_Enter_Pressed(EditCtrlClass *, int)
 {
 }
+#endif
+
 
 #if defined(FREEDEDICATEDSERVER)
 void ControlsMenuClass::Reload(void)
@@ -168,6 +181,8 @@ void ControlsMenuClass::Apply_Changes(void)
 }
 #endif
 
+// ubuntu-touch: dedicated server only, see above.
+#if defined(FREEDEDICATEDSERVER)
 void cClientPingManager::Init(void)
 {
     PingNumber = 0;
@@ -224,6 +239,8 @@ cGameChannel *cGameChannelList::Find_Channel(const WideStringClass &)
 {
     return nullptr;
 }
+#endif
+
 
 #if defined(FREEDEDICATEDSERVER)
 void DlgMsgBox::SetResourceType(DlgMsgBox::Type)
@@ -286,6 +303,8 @@ void LoadSPGameMenuClass::Set_Game_Rank(const char *, int)
 }
 #endif
 
+// ubuntu-touch: dedicated server only, see above.
+#if defined(FREEDEDICATEDSERVER)
 void TextDebugDisplayHandlerClass::Display_Text(const char *, const Vector4 &)
 {
 }
@@ -376,6 +395,8 @@ void RadioCommandDisplayClass::Display(bool onoff, DISPLAY_TYPE)
 void RadioCommandDisplayClass::Render(void) {}
 void RadioCommandDisplayClass::Check_Keys(void) {}
 void RadioCommandDisplayClass::Update(DISPLAY_TYPE) {}
+#endif
+
 
 #if defined(FREEDEDICATEDSERVER)
 MainMenuDialogClass::MainMenuDialogClass(void)

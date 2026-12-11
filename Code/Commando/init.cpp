@@ -320,7 +320,9 @@ void Commando_Assert_Handler(const char * message)
 
 	//LOG_CALL_STACK;
 
-	if (cDevOptions::BreakToDebuggerOnAssert.Is_True()) {
+	// ubuntu-touch: only with a debugger attached (see WWDEBUG_BREAK): shutting the input down and
+	// breaking would leave a player's game without controls or end it.
+	if (cDevOptions::BreakToDebuggerOnAssert.Is_True() && WWDebug_Debugger_Attached()) {
 
 		if (cDevOptions::ShutdownInputOnAssert.Is_True()) {
 			//

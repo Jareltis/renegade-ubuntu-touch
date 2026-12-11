@@ -988,7 +988,7 @@ DECLARE_SCRIPT(M00_C130_ParaDrop, "Preset:string")
 
 		dead = false;
 		out = 0;
-		char params[10];
+		char params[16];	// ubuntu-touch: room for any int and its NUL (IDs have 10 digits)
 		sprintf(params, "%d", Commands->Get_ID(obj));
 		Commands->Attach_Script(chinook, "M00_Reinforcement_C130", params);
 
